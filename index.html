@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#140c05" />
+    <title>Grand Theft Baghdad</title>
+    <script type="module" crossorigin src="./assets/index-p5n-lxj8.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-ChHosT0-.css">
+  </head>
+  <body>
+    <!-- ===== MAIN MENU (the only thing loaded at boot) ===== -->
+    <div id="menu">
+      <!-- Main-menu key art lives in src/menu/assets/menu-art.jpeg,
+           wired as the .menu-art background in src/menu/menu.css -->
+      <div class="menu-art" aria-hidden="true"></div>
+
+      <!-- Logo -->
+      <header class="logo">
+        <p class="eyebrow">بغداد · Open-World Prototype</p>
+        <h1><span class="t1">Grand Theft</span><span class="t2">Baghdad</span></h1>
+        <div class="logo-bar"></div>
+      </header>
+
+      <!-- Player card -->
+      <div class="playercard">
+        <label for="player-name">Player</label>
+        <input id="player-name" type="text" maxlength="16" autocomplete="off" placeholder="Your name" />
+        <span class="pc-sub">shown to other players</span>
+      </div>
+
+      <!-- Main list -->
+      <nav class="menu-list" aria-label="Main menu">
+        <button type="button" class="menu-item selected" style="--i:0" id="btn-solo" data-desc="Drop into Baghdad alone — learn the streets, no host needed.">Play Solo</button>
+        <button type="button" class="menu-item" style="--i:1" id="btn-host" data-desc="Create a room and share the code — your device is the host.">Host Game</button>
+        <button type="button" class="menu-item" style="--i:2" id="btn-join" data-desc="Join a friend’s room with their code. The host must stay in-game.">Join Game</button>
+        <div class="join-row" id="join-row" hidden>
+          <input id="room-code" type="text" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ROOM CODE" aria-label="Room code" />
+          <button type="button" class="btn-join-confirm" id="btn-join-confirm">Join →</button>
+        </div>
+        <button type="button" class="menu-item" style="--i:3" id="btn-controls" data-desc="Keyboard & mouse, touch, and gamepad layouts.">How to Play</button>
+        <button type="button" class="menu-item" style="--i:4" id="btn-settings" data-desc="Graphics quality and camera sensitivity.">Settings</button>
+        <p class="menu-desc" id="menu-desc">▶&nbsp; Drop into Baghdad alone — learn the streets, no host needed.</p>
+        <p id="menu-status" class="status" role="status"></p>
+      </nav>
+
+      <!-- Bottom-left control prompts (changed for touch by CSS) -->
+      <div class="prompts">
+        <span class="prompt-row keys"><kbd>↑↓</kbd> Navigate <kbd>Enter</kbd> Select <kbd>Esc</kbd> Close</span>
+        <span class="prompt-row touch">Tap an option to select it</span>
+      </div>
+
+      <div class="version">v0.1.0 · PROTOTYPE<br /><span>WebRTC P2P · one player hosts</span></div>
+
+      <!-- Drawers -->
+      <aside class="drawer" id="panel-controls" hidden aria-label="How to play">
+        <button type="button" class="drawer-close" data-close aria-label="Close">✕</button>
+        <h2>How to Play</h2>
+        <dl>
+          <dt>Move</dt><dd>W A S D / arrows · left stick · left joystick</dd>
+          <dt>Camera</dt><dd>Click the view to lock the mouse, then move it · drag on touch · wheel zooms · right stick (gamepad)</dd>
+          <dt>Run</dt><dd>Hold Shift · hold RUN on touch · RT on gamepad</dd>
+          <dt>Jump</dt><dd>Space · JUMP button · A on gamepad</dd>
+          <dt>Pause menu</dt><dd>Esc · Menu button · Start on gamepad (map, stats, settings, respawn, exit)</dd>
+        </dl>
+        <p class="drawer-note">Hosted rooms: your friend taps <b>Host Game</b>, shares the code, and stays in-game. Everyone else picks <b>Join Game</b> and enters it.</p>
+      </aside>
+
+      <aside class="drawer" id="panel-settings" hidden aria-label="Settings">
+        <button type="button" class="drawer-close" data-close aria-label="Close">✕</button>
+        <h2>Settings</h2>
+        <label class="field">
+          <span>Graphics quality</span>
+          <select id="setting-quality">
+            <option value="high">High — sharp, real shadows</option>
+            <option value="balanced" selected>Balanced — good on most phones</option>
+            <option value="performance">Performance — light, long battery</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Camera sensitivity <output id="sens-out">1.0×</output></span>
+          <input id="setting-sens" type="range" min="0.5" max="2" step="0.1" value="1" />
+        </label>
+        <p class="drawer-note">Settings save automatically on this device.</p>
+      </aside>
+    </div>
+
+    <!-- ===== BOOT LOADING SCREEN (shown the moment the page opens) ===== -->
+    <div id="boot">
+      <div class="boot-inner">
+        <p class="eyebrow">بغداد · Open-World Prototype</p>
+        <div class="boot-logo">Grand Theft <span>Baghdad</span></div>
+        <div class="boot-bar"><div id="boot-fill"></div></div>
+        <p id="boot-tip">Tip: in hosted rooms, the host has to stay in-game.</p>
+      </div>
+    </div>
+
+    <!-- ===== GAME (mounted only after Play/Host/Join; Three.js stays unloaded until then) ===== -->
+    <div id="game-root" hidden></div>
+
+    <!-- ===== GAME LOADING SCREEN ===== -->
+    <div id="loader" hidden>
+      <div class="loader-box">
+        <p class="load-eyebrow">Now entering</p>
+        <div class="load-logo">Baghdad</div>
+        <div class="boot-bar"><div id="load-fill"></div></div>
+        <p id="load-status">Loading Baghdad…</p>
+      </div>
+    </div>
+
+  </body>
+</html>
