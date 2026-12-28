@@ -86,6 +86,10 @@ export class Character {
   /** Fired when a foot plants (one call per step) — used for footstep audio. */
   onFootstep: ((speed: number) => void) | null = null
 
+  /** F2 flight: gravity off, free 3D movement, world collision still on. */
+  flying = false
+  private flyBlend = 0
+
   // --- dynamic animation state ---
   private time = 0
   private phase = 0
@@ -238,9 +242,13 @@ export class Character {
 
   /** Local/host simulation step. wishDir is world-space, length ≤ 1 (analog magnitude).
    *  `jump` is the edge-triggered jump press; `jumpHeld` enables ledge-grabbing. */
-  step(dt: number, wishDir: THREE.Vector3, run: boolean, jump: boolean, jumpHeld = false) {
+  step(dt: number, wishDir: THREE.Vector3, run: boolean, jump: boolean, jumpHeld = false, descend = false) {
     this.running = run
     const pos = this.group.position
+    if (this.flying) {
+      this.stepFlight(dt, wishDir, run, jumpHeld, descend)
+      return
+    }
     const wasGrounded = this.grounded
     const wishLen = clamp(wishDir.length(), 0, 1)
 
@@ -469,6 +477,55 @@ export class Character {
       this.yaw = angleLerp(this.yaw, targetYaw, Math.min(1, P.turnRate * dt))
     } else if (wishLen > 0.08) {
       this.yaw = angleLerp(this.yaw, Math.atan2(wishDir.x, wishDir.z), Math.min(1, P.turnRate * dt))
+    }
+    this.group.rotation.y = this.yaw
+    this.animate(dt)
+  }
+
+  /**
+   * Flight (F2): no gravity, thrust along the wish direction, Space up /
+   * C down. Collision is NOT disabled — the same per-part spheres and
+   * AABB resolution run, so flying into a wall stops you like walking
+   * into it, and the ground stays solid underneath.
+   */
+  private stepFlight(dt: number, wishDir: THREE.Vector3, run: boolean, ascend: boolean, descend: boolean) {
+    const pos = this.group.position
+    const speed = run ? P.flySprint : P.flySpeed
+    const k = damp(dt, 3.2)
+    this.velocity.x += (wishDir.x * speed - this.velocity.x) * k
+    this.velocity.z += (wishDir.z * speed - this.velocity.z) * k
+    const vWanted = (ascend ? P.flyClimb : 0) - (descend ? P.flyClimb : 0)
+    this.velocity.y += (vWanted - this.velocity.y) * damp(dt, 4)
+
+    pos.x += this.velocity.x * dt
+    pos.z += this.velocity.z * dt
+    pos.y += this.velocity.y * dt
+
+    // World bounds still act as walls (the map edge, not an invisible fence
+    // you can ghost through).
+    let wallImpact = 0
+    if (pos.x > V) { wallImpact = Math.max(wallImpact, this.velocity.x); pos.x = V; this.velocity.x = Math.min(0, this.velocity.x) }
+    if (pos.x < -V) { wallImpact = Math.max(wallImpact, -this.velocity.x); pos.x = -V; this.velocity.x = Math.max(0, this.velocity.x) }
+    if (pos.z > V) { wallImpact = Math.max(wallImpact, this.velocity.z); pos.z = V; this.velocity.z = Math.min(0, this.velocity.z) }
+    if (pos.z < -V) { wallImpact = Math.max(wallImpact, -this.velocity.z); pos.z = -V; this.velocity.z = Math.max(0, this.velocity.z) }
+    wallImpact = Math.max(wallImpact, this.resolvePartCollisions(pos))
+    if (wallImpact > 4.5 && this.staggerT > 0.3) this.staggerT = 0
+
+    // Solid ground: you can descend onto it, never through it.
+    const support = this.supportHeightAt(pos.x, pos.z, pos.y)
+    if (pos.y <= support) {
+      pos.y = support
+      if (this.velocity.y < 0) this.velocity.y = 0
+      this.grounded = true
+      this.descentRate = 0
+    } else {
+      this.grounded = false
+    }
+
+    this.speed = Math.hypot(this.velocity.x, this.velocity.z)
+    if (this.speed > 0.6 && wishDir.lengthSq() > 0.01) {
+      const targetYaw = Math.atan2(this.velocity.x, this.velocity.z)
+      this.yaw = angleLerp(this.yaw, targetYaw, Math.min(1, P.turnRate * 0.5 * dt))
     }
     this.group.rotation.y = this.yaw
     this.animate(dt)
@@ -770,6 +827,7 @@ export class Character {
     this.moveBlend += (targetMove - this.moveBlend) * damp(dt, targetMove > this.moveBlend ? 10 : 3.2)
     this.airBlend += ((grounded ? 0 : 1) - this.airBlend) * damp(dt, grounded ? 7 : 12)
     const mb = this.moveBlend
+    this.flyBlend += ((this.flying ? 1 : 0) - this.flyBlend) * damp(dt, 6)
 
     // --- Procedural gait: planted-foot IK -------------------------------
     // Both gaits are built from real foot contacts: a stance foot is held
@@ -1172,6 +1230,39 @@ export class Character {
       r.spine.rotation.x += b * 0.22 * (1 - p * 0.6)
     }
 
+    // --- Flight pose (F2): hover upright, then tip into a flat glide ---
+    // Pitch is driven by actual horizontal speed, so accelerating from a
+    // hover to 60 km/h rolls the body forward continuously (no pose switch),
+    // arms sweep back into wings, legs go straight and slightly apart, and
+    // a slow flutter keeps it alive. Blended IN over ~0.3 s like every other
+    // pose change here so leaving flight never snaps.
+    if (this.flyBlend > 0.01) {
+      const b = this.flyBlend
+      const to = (cur: number, target: number) => cur + (target - cur) * b
+      const h = clamp(this.speed / P.flySpeed, 0, 1.25)
+      const glide = clamp((h - 0.05) / 0.75, 0, 1)
+      const flutter = Math.sin(t * 2.6)
+      // Whole-body pitch: legs + torso tip forward together around the hips.
+      r.hips.rotation.x = to(r.hips.rotation.x, 0.18 + glide * 1.2 + clamp(vyNorm, -1, 1) * 0.1)
+      // Wings: arms out to the sides and swept back; hands relaxed.
+      r.armL.rotation.x = to(r.armL.rotation.x, 0.42 + glide * 0.55 + flutter * 0.04)
+      r.armR.rotation.x = to(r.armR.rotation.x, 0.42 + glide * 0.55 - flutter * 0.04)
+      r.armL.rotation.z = to(r.armL.rotation.z, -0.75 - glide * 0.35)
+      r.armR.rotation.z = to(r.armR.rotation.z, 0.75 + glide * 0.35)
+      r.foreL.rotation.x = to(r.foreL.rotation.x, -0.18)
+      r.foreR.rotation.x = to(r.foreR.rotation.x, -0.18)
+      // Legs trail straight, a little apart, with a slow scissor in a glide.
+      r.legL.rotation.x = to(r.legL.rotation.x, 0.06 + flutter * 0.05 * glide)
+      r.legR.rotation.x = to(r.legR.rotation.x, 0.1 - flutter * 0.05 * glide)
+      r.legL.rotation.z = 0.05 * b
+      r.legR.rotation.z = -0.05 * b
+      r.shinL.rotation.x = to(r.shinL.rotation.x, 0.06)
+      r.shinR.rotation.x = to(r.shinR.rotation.x, 0.06)
+      // Hovering: legs hang and the torso stays upright (already handled by
+      // glide -> 0). Slight bank into turns rides on the existing spine roll.
+      r.spine.rotation.x = to(r.spine.rotation.x, 0.06 + glide * 0.1)
+    }
+
     // --- Head / neck: camera tracking (GTA-style), or movement/idle look ---
     // When a camera look target is set (local player + networked peers),
     // the gaze follows the camera direction, but the body-relative yaw is
@@ -1219,6 +1310,13 @@ export class Character {
     // gaze stays level-ish, like a real neck (not a hinge at the skull).
     r.neck.rotation.x = this.lookPitch * LK.neckPitchShare - r.spine.rotation.x * 0.2
     r.head.rotation.x = this.lookPitch * (1 - LK.neckPitchShare) - r.spine.rotation.x * 0.45
+    // In flight the body lies flat: lift the gaze back up so you look ahead
+    // over your own hands instead of at the ground 2 m below your chin.
+    if (this.flyBlend > 0.01) {
+      const lift = this.flyBlend * clamp(r.hips.rotation.x, 0, 1.4)
+      r.neck.rotation.x -= lift * 0.3
+      r.head.rotation.x -= lift * 0.42
+    }
 
     // Final pass: no limb/body segment may clip through the world.
     // Core segments push the root out; limb segments bend their joints

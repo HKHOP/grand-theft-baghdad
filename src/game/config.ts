@@ -51,6 +51,10 @@ export const CONFIG = {
     groundAccel: 42,
     airAccel: 11,
     turnRate: 12, // rad/s-ish smoothing factor
+    // F2 flight (debug/free-cam style, still collides with the world)
+    flySpeed: 16.7, // 60 km/h cruise
+    flySprint: 33.3, // 120 km/h with Shift held
+    flyClimb: 9, // vertical speed up/down (m/s)
   },
   look: {
     // Head/neck camera tracking (GTA-style): the head follows where the

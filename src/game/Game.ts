@@ -390,12 +390,17 @@ export function createGame(
     if (input.cameraZoom) { cam.applyZoom(input.cameraZoom); input.cameraZoom = 0 }
     const jump = input.consumeJump()
     if (jump) netJumpQueued = true
+    // F2: toggle flight (still collides — gravity just stops).
+    if (input.consumeFly()) {
+      local.flying = !local.flying
+      if (local.flying) local.velocity.y = Math.max(local.velocity.y, 0)
+    }
 
     // Head tracks where the camera looks (clamped + smoothed in Character).
     local.setCameraLook(cam.yaw, cam.pitch)
 
     cam.moveToWorld(input.state.moveX, input.state.moveZ, wish)
-    local.step(dt, wish, input.state.run, jump, input.state.jumpHeld)
+    local.step(dt, wish, input.state.run, jump, input.state.jumpHeld, input.state.descend)
 
     sessionTime += dt
     kmh = Math.hypot(local.velocity.x, local.velocity.z) * 3.6

@@ -18,6 +18,10 @@ export interface InputState {
   jumpQueued: boolean
   /** Jump held down (for ledge-grab/mantle while held). */
   jumpHeld: boolean
+  /** Descend while flying (C / Ctrl). */
+  descend: boolean
+  /** F2 pressed: toggle flight (edge-triggered, consumed once). */
+  flyQueued: boolean
 }
 
 type PointerLockCapable = HTMLElement & {
@@ -26,7 +30,7 @@ type PointerLockCapable = HTMLElement & {
 }
 
 export class InputManager {
-  state: InputState = { moveX: 0, moveZ: 0, run: false, jumpQueued: false, jumpHeld: false }
+  state: InputState = { moveX: 0, moveZ: 0, run: false, jumpQueued: false, jumpHeld: false, descend: false, flyQueued: false }
   /** Virtual axes written by TouchControls; merged every frame. */
   touch = { x: 0, y: 0, run: false, jumpQueued: false, jumpHeld: false }
   /** Accumulated camera look (pixels), consumed once per frame. */
@@ -56,6 +60,7 @@ export class InputManager {
       if (!this.enabled) return
       if (e.code === 'Space') e.preventDefault()
       if (!e.repeat && e.code === 'Space') this.state.jumpQueued = true
+      if (!e.repeat && e.code === 'F2') { e.preventDefault(); this.state.flyQueued = true }
       this.keys.add(e.code)
     })
     on('keyup', (e) => this.keys.delete(e.code))
@@ -173,6 +178,8 @@ export class InputManager {
       this.touch.run = false; this.touch.jumpQueued = false; this.touch.jumpHeld = false
       this.state.moveX = 0; this.state.moveZ = 0
       this.state.run = false; this.state.jumpQueued = false; this.state.jumpHeld = false
+      this.state.descend = false
+      this.state.flyQueued = false
       this.pauseQueued = false
     } else {
       // Assume Start is still held from the pause menu so the same press
@@ -213,6 +220,7 @@ export class InputManager {
       k.has('ShiftLeft') || k.has('ShiftRight') || this.touch.run || !!gp?.buttons[7]?.pressed
     if (this.touch.jumpQueued) { this.state.jumpQueued = true; this.touch.jumpQueued = false }
     this.state.jumpHeld = k.has('Space') || this.touch.jumpHeld || !!gp?.buttons[0]?.pressed
+    this.state.descend = k.has('KeyC') || k.has('ControlLeft') || k.has('ControlRight')
     if (this.cameraDrag.x || this.cameraDrag.y) {
       applyCamera(this.cameraDrag.x, this.cameraDrag.y)
       this.cameraDrag.x = 0; this.cameraDrag.y = 0
@@ -223,6 +231,13 @@ export class InputManager {
     const j = this.state.jumpQueued
     this.state.jumpQueued = false
     return j
+  }
+
+  /** True once per F2 press. */
+  consumeFly(): boolean {
+    const f = this.state.flyQueued
+    this.state.flyQueued = false
+    return f
   }
 
   consumePause(): boolean {
