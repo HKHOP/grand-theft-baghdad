@@ -18,7 +18,7 @@ const ROAD_COLORS: Record<RoadKind, number> = {
 const DASH_KINDS = new Set<RoadKind>(['highway', 'ring', 'arterial', 'bridge', 'runway'])
 
 /** Vertical lift of road ribbons above the terrain triangles (m). */
-const ROAD_LIFT = 0.1
+export const ROAD_LIFT = 0.1
 const SAMPLE_STEP = 4
 
 let roadMat: THREE.MeshStandardMaterial | null = null

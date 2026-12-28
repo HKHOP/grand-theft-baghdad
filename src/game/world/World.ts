@@ -2,12 +2,13 @@ import * as THREE from 'three'
 import { CONFIG } from '../config'
 import type { Quality } from '../../shared/session'
 import { BRIDGES } from './bridges'
+import { buildSky, type Sky } from './clouds'
 import { buildChunkFabric, buildTreeMeshes } from './buildings'
 import { DISTRICTS, RIVER_HALF, SPAWN, tigrisX } from './districts'
 import { LANDMARKS } from './landmarks'
 import { buildAllLandmarks, type LandmarkInstance } from './landmarkBuilders'
-import { ALL_MAIN_ROADS, localStreetsForChunk, mainRoadPiecesForChunk } from './roads'
-import { buildBridgePiecesForChunk, buildRoadMeshesForChunk } from './roadMesh'
+import { ALL_MAIN_ROADS, distToPolyline, localStreetsForChunk, mainRoadPiecesForChunk } from './roads'
+import { buildBridgePiecesForChunk, buildRoadMeshesForChunk, ROAD_LIFT } from './roadMesh'
 import { getTerrain, groundAt, type Terrain } from './terrain'
 import { buildTerrainChunkGeometry, terrainMaterial } from './terrainMesh'
 import { buildWater } from './water'
@@ -97,6 +98,9 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
 
   buildWater(scene)
   const sun = buildSkyAndSun(scene, opts.shadows)
+  // Sky dome + volumetric clouds: the background is painted by the dome now,
+  // so the flat clear colour stays only as a fallback behind it.
+  const sky: Sky = buildSky(scene, sun.position.clone().sub(sun.target.position), opts.quality ?? 'high')
 
   // Landmarks are built once (a few hundred lightweight boxes) and their
   // groups toggle visibility with streaming; their colliders activate only
@@ -291,7 +295,33 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
   const scx = Math.floor(SPAWN.x / CHUNK), scz = Math.floor(SPAWN.z / CHUNK)
   for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) buildChunk(scx + dx, scz + dz)
 
-  const ground = (x: number, z: number) => groundAt(terrain, x, z)
+  /**
+   * Road ribbons are drawn ROAD_LIFT above the terrain, so the physics floor
+   * has to include them — otherwise feet sink through the asphalt. Only the
+   * chunk a point falls in can cover it (road pieces are clipped per chunk),
+   * so this is one map lookup plus a few segment tests. Bridge decks are
+   * excluded: they carry their own box colliders.
+   */
+  const roadLiftAt = (x: number, z: number): number => {
+    const chunk = chunks.get(`${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}`)
+    if (!chunk) return 0
+    for (const r of chunk.roads) {
+      if (r.kind === 'bridge') continue
+      const hw = r.width / 2
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+      for (const [px, pz] of r.points) {
+        if (px < minX) minX = px
+        if (px > maxX) maxX = px
+        if (pz < minZ) minZ = pz
+        if (pz > maxZ) maxZ = pz
+      }
+      if (x < minX - hw || x > maxX + hw || z < minZ - hw || z > maxZ + hw) continue
+      if (distToPolyline(x, z, r.points) <= hw) return ROAD_LIFT
+    }
+    return 0
+  }
+
+  const ground = (x: number, z: number) => groundAt(terrain, x, z) + roadLiftAt(x, z)
   const qcfg = QUALITY_VIEW[opts.quality ?? 'high']
   scene.fog = new THREE.Fog(FOG_COLOR, qcfg.fogNear, qcfg.fogFar)
 
@@ -319,6 +349,7 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
     map,
     ground,
     update(fx: number, fz: number, peers: ReadonlyArray<{ x: number; z: number }> = []) {
+      sky.update(fx, fz, now() / 1000)
       // Snap the sun shadow target to 2 m steps so texels don't shimmer.
       const tx = Math.round(fx / 2) * 2
       const tz = Math.round(fz / 2) * 2
@@ -331,6 +362,7 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
       const cfg = QUALITY_VIEW[q]
       viewRadius = cfg.view
       scene.fog = new THREE.Fog(FOG_COLOR, cfg.fogNear, cfg.fogFar)
+      sky.setQuality(q)
       dirtyColliders = true
       lastFx = NaN
     },

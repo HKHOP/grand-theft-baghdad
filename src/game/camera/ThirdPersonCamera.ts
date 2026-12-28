@@ -136,24 +136,30 @@ export class ThirdPersonCamera {
       const camX = lookX - fwdX * cp * boom
       let camY = eyeY + sp * boom
       const camZ = lookZ - fwdZ * cp * boom
-      // Keep the lens above the terrain (and above the sea surface).
-      camY = Math.max(camY, 0.4)
-      if (this.groundAt) {
-        const floor = Math.max(this.groundAt(camX, camZ) + 0.45, CONFIG.world.seaLevel + 0.3)
-        if (camY < floor) camY = floor
+      // Keep the lens above the terrain (and above the sea surface). When the
+      // boom bottoms out while looking up, the clamped shortfall turns into
+      // aim elevation instead of being thrown away: the lens stays on the
+      // ground but the view still reaches the requested pitch, so looking up
+      // at the sky works from a standing character.
+      let aimY = eyeY
+      const floor = Math.max(0.4, CONFIG.world.seaLevel + 0.3,
+        this.groundAt ? this.groundAt(camX, camZ) + 0.45 : 0.4)
+      if (camY < floor) {
+        aimY += floor - camY
+        camY = floor
       }
-      this.desiredLook.set(lookX, eyeY, lookZ)
+      this.desiredLook.set(lookX, aimY, lookZ)
       this.desiredPos.set(camX, camY, camZ)
       if (this.colliders.length === 0) break
 
       // Boom ray: from the look target straight back to the camera.
-      const dx = camX - lookX, dy = camY - eyeY, dz = camZ - lookZ
+      const dx = camX - lookX, dy = camY - aimY, dz = camZ - lookZ
       const len = Math.hypot(dx, dy, dz)
       if (len < 1e-6) break
       const nx = dx / len, ny = dy / len, nz = dz / len
       let hit = Infinity
       for (const b of this.colliders) {
-        const t = rayBoxHit(lookX, eyeY, lookZ, nx, ny, nz, len, b)
+        const t = rayBoxHit(lookX, aimY, lookZ, nx, ny, nz, len, b)
         if (t < hit) hit = t
       }
       if (hit >= len) break // clear line of sight

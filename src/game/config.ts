@@ -16,6 +16,26 @@ export const CONFIG = {
     fogFar: 1120,
     sunElevation: 0.9,
   },
+  // Sky + volumetric clouds. Iraq is desert: a hard blue zenith, a dusty pale
+  // horizon, and mostly EMPTY sky — long clear stretches, a few small flat-
+  // based cumulus puffs, thin high cirrus streaks, and summer dust haze.
+  sky: {
+    zenith: 0x2f6cb8, // deep midday blue overhead
+    horizon: 0xd2e1e9, // matches world fog so distant terrain blends into sky
+    haze: 0xd9c9a4, // warm dust band hugging the horizon
+    sunDisc: 0xfff4d8,
+    cloudLit: 0xfffbf2, // sun-facing cloud tops (warm white)
+    cloudShadow: 0x9fb2c6, // shaded cloud base (cold blue-grey)
+    coverage: 0.22, // 0 = cloudless, 1 = overcast (Iraq stays low)
+    cirrus: 0.14, // thin high streaks (winter/spring skies)
+    altitude: 1500, // flat cumulus base (m above sea level)
+    thickness: 1000, // base-to-top depth (m)
+    wind: [0.0055, 0.003], // noise-space drift per second (slow, high-altitude)
+    extinction: 0.0038, // light absorption per metre at full density
+    lightAbsorb: 2.5, // self-shadow strength (× the sun-tap optical depth)
+    lightStep: 300, // metres toward the sun for the shadow tap
+    hazeStrength: 0.5, // how much dust the horizon band carries
+  },
   player: {
     walkSpeed: 1.95, // brisk human walk (~2.6 steps/s, ~0.74 m step)
     runSpeed: 4.8, // steady run (~3.4 steps/s, ~1.4 m step)
@@ -46,7 +66,7 @@ export const CONFIG = {
     minDistance: 3.0,
     maxDistance: 12,
     pitch: 0.18, // default downward tilt: low, near shoulder height
-    pitchMin: -0.15,
+    pitchMin: -0.9, // ~52° up — enough to watch the Baghdad sky and its clouds
     pitchMax: 1.15,
     eyeHeight: 1.6, // look target above the character's feet
     shoulder: 0.22, // character offset: fraction of half-frame width (0 = centred, 0.22 ≈ 39% from left)
