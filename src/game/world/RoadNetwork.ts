@@ -128,6 +128,22 @@ export class RoadNetwork {
     }
   }
 
+  /**
+   * Road indices whose bounding box overlaps a rect. `majorsOnly` skips the
+   * residential lanes (class 5–7), which is what the overview map wants at
+   * whole-city zoom — drawing 42 000 lanes there costs more than it shows.
+   */
+  roadsInRect(minX: number, maxX: number, minZ: number, maxZ: number, maxCls: number): number[] {
+    const out: number[] = []
+    for (let i = 0; i < this.roads.length; i++) {
+      const r = this.roads[i]
+      if (r.maxX < minX || r.minX > maxX || r.maxZ < minZ || r.minZ > maxZ) continue
+      if (r.cls > maxCls && r.cls < 8) continue
+      out.push(i)
+    }
+    return out
+  }
+
   /** Road indices whose bounding box overlaps the chunk cell (cx, cz). */
   roadsInChunk(cx: number, cz: number): number[] {
     const key = cx * 100003 + cz

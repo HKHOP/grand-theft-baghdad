@@ -1,4 +1,7 @@
 import type { Road, RoadKind, WorldMapData } from '../world/types'
+import { vegetationAt } from '../world/baghdadVegetation'
+import { mapHeightAt } from '../world/mapTerrain'
+import { roadNetwork } from '../world/RoadNetwork'
 
 export interface MinimapBlip {
   x: number
@@ -119,53 +122,91 @@ export class Minimap {
     roundRectPath(ctx, 0, 0, cssW, cssH, radius)
     ctx.clip()
 
-    // 1. Floodplain ground
+    // 1. Ground, sampled straight from the real terrain: river and canal
+    // water where the ground falls below the Tigris surface, OSM vegetation
+    // green where the map carries a park, grove or field, sand elsewhere.
     ctx.fillStyle = COL_LAND
     ctx.fillRect(0, 0, cssW, cssH)
-
-    // 2. District grounds (parks / airport) that reach the radar window.
-    for (const d of this.map.districts) {
-      const r = d.radius
-      if (Math.hypot(d.x - px, d.z - pz) > r + R + 20) continue
-      ctx.fillStyle = d.style === 'park' ? COL_PARK : d.style === 'airport' ? COL_AIRPORT : 'rgba(138, 130, 106, 0.65)'
-      ctx.beginPath()
-      ctx.arc(sx(d.x, d.z), sy(d.x, d.z), r * scale, 0, Math.PI * 2)
-      ctx.fill()
-    }
-
-    // 3. Tigris channel (sampled locally along Z; world-Z band is plenty).
-    const z0 = pz - R - 120, z1 = pz + R + 120
-    ctx.strokeStyle = COL_WATER
-    ctx.lineWidth = this.map.riverHalf * 2 * scale
-    ctx.lineJoin = 'round'
-    ctx.lineCap = 'butt'
-    ctx.beginPath()
-    let started = false
-    for (let z = Math.floor(z0 / 20) * 20; z <= z1; z += 20) {
-      const x = this.map.tigrisX(z)
-      if (!started) { ctx.moveTo(sx(x, z), sy(x, z)); started = true }
-      else ctx.lineTo(sx(x, z), sy(x, z))
-    }
-    ctx.stroke()
-
-    // 4. Roads (active chunk pieces: local streets + explicit network clips).
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
-    const drawRoads = (pass: 'casing' | 'fill') => {
-      for (const r of this.map.roads) {
-        if (!roadNear(r, px, pz, R + 40)) continue
-        const major = MAJOR.has(r.kind)
-        if (pass === 'casing' && !major) continue
-        ctx.strokeStyle = pass === 'casing' ? 'rgba(24, 30, 36, 0.78)' : roadColor(r.kind)
-        ctx.lineWidth = pass === 'casing' ? Math.max(2.2, r.width * scale + 2.2) : Math.max(0.9, r.width * scale)
+    {
+      const terrain = this.map.terrain
+      if (terrain) {
+        const N = 26
+        const cell = (2 * R + 160) / N
+        const x0 = px - R - 80, z0 = pz - R - 80
         ctx.beginPath()
-        ctx.moveTo(sx(r.points[0][0], r.points[0][1]), sy(r.points[0][0], r.points[0][1]))
-        for (let i = 1; i < r.points.length; i++) ctx.lineTo(sx(r.points[i][0], r.points[i][1]), sy(r.points[i][0], r.points[i][1]))
-        ctx.stroke()
+        let painted = false
+        for (let j = 0; j < N; j++) {
+          const zz = z0 + (j + 0.5) * cell
+          for (let i = 0; i < N; i++) {
+            const xx = x0 + (i + 0.5) * cell
+            if (mapHeightAt(xx, zz) >= 0) continue
+            const ax = sx(xx, zz), ay = sy(xx, zz)
+            const bx = sx(xx + cell, zz), by = sy(xx + cell, zz)
+            const cxp = sx(xx, zz + cell), cyp = sy(xx, zz + cell)
+            ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.lineTo(cxp, cyp); ctx.lineTo(ax + (cxp - bx), ay + (cyp - by))
+            ctx.closePath()
+            painted = true
+          }
+        }
+        if (painted) {
+          ctx.fillStyle = COL_WATER
+          ctx.fill()
+        }
+        // OSM greenery as a soft green wash.
+        ctx.beginPath()
+        painted = false
+        for (let j = 0; j < N; j++) {
+          const zz = z0 + (j + 0.5) * cell
+          for (let i = 0; i < N; i++) {
+            const xx = x0 + (i + 0.5) * cell
+            const veg = vegetationAt(xx, zz)
+            if (!veg) continue
+            const ax = sx(xx, zz), ay = sy(xx, zz)
+            const bx = sx(xx + cell, zz), by = sy(xx + cell, zz)
+            const cxp = sx(xx, zz + cell), cyp = sy(xx, zz + cell)
+            ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.lineTo(cxp, cyp); ctx.lineTo(ax + (cxp - bx), ay + (cyp - by))
+            ctx.closePath()
+            painted = true
+          }
+        }
+        if (painted) {
+          ctx.fillStyle = COL_PARK
+          ctx.fill()
+        }
       }
     }
-    drawRoads('casing')
-    drawRoads('fill')
+
+    // 2. Roads: the real OSM network around the player.
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    const net = roadNetwork()
+    if (net) {
+      const ids = net.roadsInRect(px - R - 30, px + R + 30, pz - R - 30, pz + R + 30, 12)
+      const traceNet = (ri: number) => {
+        const r = net.roads[ri]
+        ctx.beginPath()
+        ctx.moveTo(sx(net.x(r.start), net.z(r.start)), sy(net.x(r.start), net.z(r.start)))
+        for (let k = r.start + 1; k < r.start + r.count; k++) {
+          ctx.lineTo(sx(net.x(k), net.z(k)), sy(net.x(k), net.z(k)))
+        }
+      }
+      for (let pass = 0; pass < 2; pass++) {
+        for (const ri of ids) {
+          const r = net.roads[ri]
+          const major = r.cls <= 4 || r.cls >= 8
+          if ((pass === 0) === major) continue
+          traceNet(ri)
+          if (pass === 0) {
+            ctx.strokeStyle = 'rgba(24, 30, 36, 0.55)'
+            ctx.lineWidth = Math.max(1.6, r.width * scale + 1.2)
+          } else {
+            ctx.strokeStyle = major ? COL_ROAD_MAJOR : COL_ROAD
+            ctx.lineWidth = Math.max(0.9, r.width * scale)
+          }
+          ctx.stroke()
+        }
+      }
+    }
 
     // 5. Colliders (live around the player): trees, props, buildings, landmarks.
     ctx.lineWidth = 1

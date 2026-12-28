@@ -117,12 +117,45 @@ export const BAGHDAD_BBOX = {
 } as const
 
 /** Even-odd point-in-polygon test on the city outline. */
+// The outline has 592 edges; a scanline test that walks all of them is the
+// single hottest call in terrain generation and in the map raster. Bucketing
+// the edges by z-band (only the edges straddling that band can cross the
+// ray) makes the same test ~10× cheaper.
+const ZBINS = 512
+let zbinLow: number[] | null = null
+let zbinEdges: Int16Array[] | null = null
+let zbinMin = 0
+let zbinStep = 1
+
+function buildZBins() {
+  const p = BAGHDAD_OUTLINE
+  const n = p.length
+  zbinMin = BAGHDAD_BBOX.minZ
+  zbinStep = (BAGHDAD_BBOX.maxZ - BAGHDAD_BBOX.minZ) / ZBINS || 1
+  const buckets: number[][] = []
+  for (let k = 0; k < ZBINS; k++) buckets.push([])
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const zi = p[i][1], zj = p[j][1]
+    const lo = Math.min(zi, zj), hi = Math.max(zi, zj)
+    const k0 = Math.max(0, Math.floor((lo - zbinMin) / zbinStep))
+    const k1 = Math.min(ZBINS - 1, Math.floor((hi - zbinMin) / zbinStep))
+    for (let k = k0; k <= k1; k++) buckets[k].push(i)
+  }
+  zbinEdges = buckets.map((b) => Int16Array.from(b))
+  zbinLow = buckets.map((b) => b.length)
+}
+
 export function insideBaghdad(x: number, z: number): boolean {
   const b = BAGHDAD_BBOX
   if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ) return false
+  if (!zbinEdges) buildZBins()
   const p = BAGHDAD_OUTLINE
+  const k = Math.min(ZBINS - 1, Math.max(0, Math.floor((z - zbinMin) / zbinStep)))
+  const edges = zbinEdges![k]
   let inside = false
-  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+  for (let e = 0; e < edges.length; e++) {
+    const i = edges[e]
+    const j = i === 0 ? p.length - 1 : i - 1
     const xi = p[i][0], zi = p[i][1]
     const xj = p[j][0], zj = p[j][1]
     if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside

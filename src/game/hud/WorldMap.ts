@@ -1,7 +1,9 @@
 import type { Road, WorldMapData } from '../world/types'
-import { districtHasLocalGrid, streetWidth } from '../world/roads'
-import { buildChunkMapFeatures, type ChunkMapFeatures } from '../world/buildings'
-import { mapTerrainColor } from '../world/raster'
+import { vegetationAt } from '../world/baghdadVegetation'
+import { mapHeightAt } from '../world/mapTerrain'
+import { ROAD_STYLES, roadNetwork } from '../world/RoadNetwork'
+import { placeIndex } from '../world/PlaceIndex'
+import type { Terrain } from '../world/terrain'
 
 export interface WorldMapPeer {
   x: number
@@ -64,10 +66,15 @@ const GRID_LINE = 'rgba(64, 52, 34, 0.09)'
 const INK = 'rgba(16, 12, 6, 0.88)'
 const CREAM = 'rgba(252, 247, 234, 0.94)'
 
-/** Buildings/trees only become legible once a metre spans enough pixels. */
-const BUILDING_MIN_SCALE = 0.16
-/** Detail chunks generated per redraw so zooming/panning never blocks a frame. */
-const FEATURE_CHUNKS_PER_FRAME = 8
+/** Residential lanes only join the map once a metre spans this many pixels. */
+const MINOR_ROAD_SCALE = 0.055
+
+/** OSM highway class → the palette key used for the map fill. */
+function roadKindOf(cls: number): keyof typeof ROAD_FILL {
+  if (cls <= 1) return 'highway'
+  if (cls <= 3) return 'arterial'
+  return 'street'
+}
 
 const hex = (c: number) => `#${(c & 0xffffff).toString(16).padStart(6, '0')}`
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v)
@@ -123,12 +130,12 @@ function getTerrainLayer(
     vz0 >= terrainLayer.z0 - 0.5 && vz1 <= terrainLayer.z1 + 0.5
   ) return terrainLayer
 
-  const x0 = clamp(vx0 - (vx1 - vx0) * 0.35, -half, half)
-  const x1 = clamp(vx1 + (vx1 - vx0) * 0.35, -half, half)
-  const z0 = clamp(vz0 - (vz1 - vz0) * 0.35, -half, half)
-  const z1 = clamp(vz1 + (vz1 - vz0) * 0.35, -half, half)
+  const x0 = clamp(vx0 - (vx1 - vx0) * 0.7, -half, half)
+  const x1 = clamp(vx1 + (vx1 - vx0) * 0.7, -half, half)
+  const z0 = clamp(vz0 - (vz1 - vz0) * 0.7, -half, half)
+  const z1 = clamp(vz1 + (vz1 - vz0) * 0.7, -half, half)
   const w = Math.max(1, x1 - x0), h = Math.max(1, z1 - z0)
-  const maxDim = 160
+  const maxDim = 200
   const bw = Math.max(8, Math.round(w >= h ? maxDim : (maxDim * w) / h))
   const bh = Math.max(8, Math.round(h >= w ? maxDim : (maxDim * h) / w))
   const canvas = document.createElement('canvas')
@@ -138,12 +145,11 @@ function getTerrainLayer(
   if (!c) return null
   const img = c.createImageData(bw, bh)
   const data = img.data
-  const seed = map.terrain.seed
   for (let j = 0; j < bh; j++) {
     const z = z0 + ((j + 0.5) / bh) * h
     for (let i = 0; i < bw; i++) {
       const x = x0 + ((i + 0.5) / bw) * w
-      const [r, g, b] = mapTerrainColor(x, z, seed)
+      const [r, g, b] = mapColorAt(map.terrain, x, z)
       const k = (j * bw + i) * 4
       data[k] = r; data[k + 1] = g; data[k + 2] = b; data[k + 3] = 255
     }
@@ -153,28 +159,42 @@ function getTerrainLayer(
   return terrainLayer
 }
 
-// --- Cached per-chunk building/tree footprints ------------------------------
-const featureCache = new Map<string, ChunkMapFeatures>()
-const featureInFlight = new Set<string>()
+// --- Map colours from the real world data ----------------------------------
+const WATER_SHALLOW = [154, 200, 214]
+const WATER_DEEP = [56, 128, 160]
+const LAND_SAND = [202, 191, 158]
+const LAND_HIGH = [186, 176, 146]
+const VEG_GREEN: ReadonlyArray<readonly [number, number, number]> = [
+  [0, 0, 0],
+  [150, 174, 108], // grass / park / garden
+  [122, 150, 88], // farmland / orchard
+  [98, 128, 74], // wood / scrub / wetland
+]
 
-function getCachedFeatures(seed: number, cx: number, cz: number): ChunkMapFeatures | null {
-  return featureCache.get(`${seed}:${cx},${cz}`) ?? null
-}
-
-function ensureFeatures(map: WorldMapData, cx: number, cz: number): { features: ChunkMapFeatures | null; generated: boolean } {
-  const terrain = map.terrain
-  if (!terrain) return { features: null, generated: false }
-  const seed = terrain.seed
-  const key = `${seed}:${cx},${cz}`
-  const hit = featureCache.get(key)
-  if (hit) return { features: hit, generated: false }
-  if (featureInFlight.has(key)) return { features: null, generated: false }
-  featureInFlight.add(key)
-  const features = buildChunkMapFeatures(terrain, cx, cz, seed)
-  featureInFlight.delete(key)
-  if (featureCache.size > 4000) featureCache.clear()
-  featureCache.set(key, features)
-  return { features, generated: true }
+/** Cartographic colour from the terrain height and the OSM vegetation. */
+function mapColorAt(terrain: Terrain, x: number, z: number): [number, number, number] {
+  const h = mapHeightAt(x, z)
+  if (h < 0) {
+    // Water is wherever the ground drops below the Tigris surface.
+    const d = clamp(-h / 7, 0, 1)
+    return [
+      Math.round(WATER_SHALLOW[0] + (WATER_DEEP[0] - WATER_SHALLOW[0]) * d),
+      Math.round(WATER_SHALLOW[1] + (WATER_DEEP[1] - WATER_SHALLOW[1]) * d),
+      Math.round(WATER_SHALLOW[2] + (WATER_DEEP[2] - WATER_SHALLOW[2]) * d),
+    ]
+  }
+  const k = clamp(h / 18, 0, 1)
+  let r = LAND_SAND[0] + (LAND_HIGH[0] - LAND_SAND[0]) * k
+  let g = LAND_SAND[1] + (LAND_HIGH[1] - LAND_SAND[1]) * k
+  let b = LAND_SAND[2] + (LAND_HIGH[2] - LAND_SAND[2]) * k
+  const veg = vegetationAt(x, z)
+  if (veg) {
+    const v = VEG_GREEN[veg] ?? VEG_GREEN[1]
+    r = r + (v[0] - r) * 0.85
+    g = g + (v[1] - g) * 0.85
+    b = b + (v[2] - b) * 0.85
+  }
+  return [Math.round(r), Math.round(g), Math.round(b)]
 }
 
 // --- Small drawing helpers ---------------------------------------------------
@@ -263,6 +283,8 @@ export function drawWorldMap(canvas: HTMLCanvasElement, map: WorldMapData, view:
   const rectVisible = (x0: number, x1: number, z0: number, z1: number, pad: number) =>
     !(x1 < vx0 - pad || x0 > vx1 + pad || z1 < vz0 - pad || z0 > vz1 + pad)
 
+  const pending = false
+
   // ===== Clipped map content ==============================================
   ctx.save()
   ctx.beginPath()
@@ -288,257 +310,73 @@ export function drawWorldMap(canvas: HTMLCanvasElement, map: WorldMapData, view:
     }
   }
 
-  // 2. District local street grids (vector, clipped to each district disc) --
-  for (const d of map.districts) {
-    if (!districtHasLocalGrid(d) || d.style === 'airport') continue
-    const R = d.radius * 0.93
-    if (!rectVisible(d.x - R, d.x + R, d.z - R, d.z + R, 0)) continue
-    const step = d.style === 'park' ? d.block * 1.7 : d.block
-    const wpx = streetWidth(d.style) * scale
-    const cos = Math.cos(d.angle), sin = Math.sin(d.angle)
-    // Viewport corners in district-local (u,v) frame.
-    let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity
-    for (const [qx, qz] of [[vx0, vz0], [vx1, vz0], [vx1, vz1], [vx0, vz1]] as const) {
-      const dx = qx - d.x, dz = qz - d.z
-      const u = dx * cos + dz * sin, v = -dx * sin + dz * cos
-      if (u < uMin) uMin = u; if (u > uMax) uMax = u
-      if (v < vMin) vMin = v; if (v > vMax) vMax = v
-    }
-    ctx.save()
-    ctx.beginPath()
-    ctx.arc(sx(d.x), sy(d.z), R * scale, 0, Math.PI * 2)
-    ctx.clip()
-    ctx.beginPath()
-    ctx.rect(Math.max(0, sx(vx0)), Math.max(0, sy(vz0)), Math.min(cssW, sx(vx1)) - Math.max(0, sx(vx0)), Math.min(cssH, sy(vz1)) - Math.max(0, sy(vz0)))
-    ctx.clip()
-    const traceGrid = () => {
+
+  // 5. Roads: the real OSM network (every class when zoomed in, the arterial
+  // skeleton when zoomed out so a 50 000-lane city still draws in one frame).
+  const net = roadNetwork()
+  if (net) {
+    // Class cut-off by zoom: the arterial skeleton at whole-city view, the
+    // majors a bit closer, every lane once a metre is worth a pixel.
+    const maxCls = scale < 0.03 ? 3 : scale < MINOR_ROAD_SCALE ? 4 : 12
+    const ids = net.roadsInRect(vx0 - 40, vx1 + 40, vz0 - 40, vz1 + 40, maxCls)
+    const drawCasing = scale >= 0.04
+    const traceNet = (ri: number) => {
+      const r = net.roads[ri]
       ctx.beginPath()
-      for (const axis of [0, 1] as const) {
-        const lo = axis === 0 ? vMin : uMin
-        const hi = axis === 0 ? vMax : uMax
-        const k0 = Math.ceil(lo / step), k1 = Math.floor(hi / step)
-        for (let k = k0; k <= k1; k++) {
-          const off = k * step
-          let x0: number, z0: number, x1: number, z1: number
-          if (axis === 0) {
-            // Line parallel to local u at v = off.
-            x0 = d.x + uMin * cos - off * sin; z0 = d.z + uMin * sin + off * cos
-            x1 = d.x + uMax * cos - off * sin; z1 = d.z + uMax * sin + off * cos
-          } else {
-            // Line parallel to local v at u = off.
-            x0 = d.x + off * cos - vMin * sin; z0 = d.z + off * sin + vMin * cos
-            x1 = d.x + off * cos - vMax * sin; z1 = d.z + off * sin + vMax * cos
-          }
-          ctx.moveTo(sx(x0), sy(z0))
-          ctx.lineTo(sx(x1), sy(z1))
+      ctx.moveTo(sx(net.x(r.start)), sy(net.z(r.start)))
+      for (let k = r.start + 1; k < r.start + r.count; k++) ctx.lineTo(sx(net.x(k)), sy(net.z(k)))
+    }
+    // Minor lanes first so the big roads paint over them, casing then fill.
+    for (let pass = 0; pass < 2; pass++) {
+      if (drawCasing) {
+        for (const ri of ids) {
+          const r = net.roads[ri]
+          const major = r.cls <= 4 || r.cls >= 8
+          if ((pass === 0) === major) continue
+          const wpx = Math.max(0.8, r.width * scale)
+          traceNet(ri)
+          ctx.strokeStyle = major ? ROAD_CASING : 'rgba(70, 60, 44, 0.30)'
+          ctx.lineWidth = wpx + (major ? Math.max(1.4, wpx * 0.2) : Math.max(0.8, wpx * 0.14))
+          ctx.stroke()
         }
       }
-    }
-    const fillW = Math.max(0.55, wpx)
-    if (wpx >= 1.2) {
-      traceGrid()
-      ctx.strokeStyle = GRID_CASING
-      ctx.lineWidth = fillW + Math.max(1.1, wpx * 0.16)
-      ctx.stroke()
-    }
-    traceGrid()
-    ctx.strokeStyle = d.style === 'park' ? GRID_PARK : GRID_STREET
-    ctx.globalAlpha = wpx < 1 ? 0.62 : 1
-    ctx.lineWidth = fillW
-    ctx.stroke()
-    ctx.globalAlpha = 1
-    ctx.restore()
-  }
-
-  // 3. Real buildings + trees around the visible window (when zoomed in) ----
-  let pending = false
-  if (terrain && scale >= BUILDING_MIN_SCALE) {
-    const cx0 = Math.max(Math.floor(-half / CHUNK), Math.floor(vx0 / CHUNK))
-    const cx1 = Math.min(Math.floor(half / CHUNK), Math.floor(vx1 / CHUNK))
-    const cz0 = Math.max(Math.floor(-half / CHUNK), Math.floor(vz0 / CHUNK))
-    const cz1 = Math.min(Math.floor(half / CHUNK), Math.floor(vz1 / CHUNK))
-    const order: Array<[number, number, number]> = []
-    for (let cz = cz0; cz <= cz1; cz++) {
-      for (let cx = cx0; cx <= cx1; cx++) {
-        const dx = (cx + 0.5) * CHUNK - cam.cx, dz = (cz + 0.5) * CHUNK - cam.cz
-        order.push([cx, cz, dx * dx + dz * dz])
-      }
-    }
-    order.sort((a, b) => a[2] - b[2])
-    let budget = FEATURE_CHUNKS_PER_FRAME
-    const visibleChunks: Array<[number, number]> = []
-    for (const [cx, cz] of order) {
-      let f = getCachedFeatures(terrain.seed, cx, cz)
-      if (!f) {
-        if (budget > 0) {
-          const res = ensureFeatures(map, cx, cz)
-          f = res.features
-          if (res.generated) budget--
-        } else {
-          pending = true
-        }
-      }
-      if (f) visibleChunks.push([cx, cz])
-    }
-    // Collect visible tree/building geometry into batches.
-    const treePoints: number[] = []
-    const quadBuckets: number[][] = [[], [], [], []]
-    for (const [cx, cz] of visibleChunks) {
-      const f = getCachedFeatures(terrain.seed, cx, cz)
-      if (!f) continue
-      const minX = cx * CHUNK - 12, maxX = cx * CHUNK + CHUNK + 12
-      const minZ = cz * CHUNK - 12, maxZ = cz * CHUNK + CHUNK + 12
-      if (!rectVisible(minX, maxX, minZ, maxZ, 30)) continue
-      for (const fp of f.footprints) {
-        const px = sx(fp.x), py = sy(fp.z)
-        const cos = Math.cos(fp.rot), sin = Math.sin(fp.rot)
-        const hw = (fp.w * 0.5) * scale, hd = (fp.d * 0.5) * scale
-        if (hw < 0.35 || hd < 0.35) continue
-        const ax = hw * cos, ay = hw * sin
-        const bx = -hd * sin, by = hd * cos
-        const reach = Math.abs(ax) + Math.abs(bx) + 6
-        if (px < -reach || px > cssW + reach || py < -Math.abs(ay) - Math.abs(by) - 6 || py > cssH + Math.abs(ay) + Math.abs(by) + 6) continue
-        const bucket = fp.height < 12 ? 0 : fp.height < 22 ? 1 : fp.height < 40 ? 2 : 3
-        const q = quadBuckets[bucket]
-        q.push(
-          px + ax + bx, py + ay + by,
-          px - ax + bx, py - ay + by,
-          px - ax - bx, py - ay - by,
-          px + ax - bx, py + ay - by,
-        )
-      }
-      const treeR = Math.max(1, 3.0 * scale)
-      for (const t of f.trees) {
-        const px = sx(t.x), py = sy(t.z)
-        if (px < -6 || px > cssW + 6 || py < -6 || py > cssH + 6) continue
-        treePoints.push(px, py, treeR * (0.82 + t.scale * 0.25))
-      }
-    }
-    // Trees first (under buildings' outlines).
-    if (treePoints.length) {
-      ctx.beginPath()
-      for (let i = 0; i < treePoints.length; i += 3) {
-        const px = treePoints[i], py = treePoints[i + 1], r = treePoints[i + 2]
-        ctx.moveTo(px + r, py)
-        ctx.arc(px, py, r, 0, Math.PI * 2)
-      }
-      ctx.fillStyle = TREE_FILL
-      ctx.fill()
-    }
-    // Buildings grouped by height bucket for two batched fill/stroke passes.
-    for (let b = 0; b < 4; b++) {
-      const q = quadBuckets[b]
-      if (!q.length) continue
-      ctx.beginPath()
-      for (let i = 0; i < q.length; i += 8) {
-        ctx.moveTo(q[i], q[i + 1])
-        ctx.lineTo(q[i + 2], q[i + 3])
-        ctx.lineTo(q[i + 4], q[i + 5])
-        ctx.lineTo(q[i + 6], q[i + 7])
-        ctx.closePath()
-      }
-      ctx.fillStyle = BUILDING_FILLS[b]
-      ctx.fill()
-      ctx.strokeStyle = BUILDING_INK
-      ctx.lineWidth = 0.7
-      ctx.stroke()
-    }
-  }
-
-  // 4. Tigris (crisp vector depth bands over the terrain) -------------------
-  {
-    const zA = Math.max(-half, vz0 - map.riverHalf * 3)
-    const zB = Math.min(half, vz1 + map.riverHalf * 3)
-    if (zB > zA) {
-      const step = Math.max(3, 8 / scale)
-      for (const [k, col] of RIVER_LAYERS) {
-        ctx.beginPath()
-        let z = zA
-        let first = true
-        for (;;) {
-          const x = map.tigrisX(z)
-          if (first) { ctx.moveTo(sx(x), sy(z)); first = false } else ctx.lineTo(sx(x), sy(z))
-          if (z >= zB) break
-          z = Math.min(zB, z + step)
-        }
-        ctx.strokeStyle = col
-        ctx.lineWidth = Math.max(1, map.riverHalf * 2 * scale * k)
+      for (const ri of ids) {
+        const r = net.roads[ri]
+        const major = r.cls <= 4 || r.cls >= 8
+        if ((pass === 0) === major) continue
+        traceNet(ri)
+        ctx.strokeStyle = ROAD_FILL[roadKindOf(r.cls)] ?? ROAD_FILL.street
+        ctx.lineWidth = Math.max(0.8, r.width * scale)
         ctx.stroke()
       }
-    }
-  }
-
-  // 5. Main road network: casing pass, fill pass, then lane details ---------
-  const sortedRoads = [...map.mainRoads].sort((a, b) => ROAD_ORDER.indexOf(a.kind) - ROAD_ORDER.indexOf(b.kind))
-  const visibleRoads: Road[] = []
-  for (const r of sortedRoads) {
-    const [x0, x1, z0, z1] = bboxOf(r)
-    if (rectVisible(x0, x1, z0, z1, r.width + 8)) visibleRoads.push(r)
-  }
-  const traceRoad = (r: Road) => {
-    ctx.beginPath()
-    ctx.moveTo(sx(r.points[0][0]), sy(r.points[0][1]))
-    for (let i = 1; i < r.points.length; i++) ctx.lineTo(sx(r.points[i][0]), sy(r.points[i][1]))
-  }
-  for (const r of visibleRoads) {
-    const wpx = Math.max(0.9, r.width * scale)
-    traceRoad(r)
-    ctx.strokeStyle = ROAD_CASING
-    ctx.lineWidth = wpx + (wpx < 1.5 ? 1.0 : Math.max(1.6, wpx * 0.2))
-    ctx.stroke()
-  }
-  for (const r of visibleRoads) {
-    const wpx = Math.max(0.9, r.width * scale)
-    traceRoad(r)
-    ctx.strokeStyle = ROAD_FILL[r.kind] ?? ROAD_FILL.street
-    ctx.lineWidth = wpx
-    ctx.stroke()
-  }
-  for (const r of visibleRoads) {
-    const wpx = r.width * scale
-    if (r.kind === 'path') {
-      if (wpx >= 3) {
-        traceRoad(r)
-        ctx.setLineDash([Math.max(3, 5 * scale), Math.max(3, 4 * scale)])
-        ctx.strokeStyle = 'rgba(122, 100, 68, 0.55)'
-        ctx.lineWidth = Math.max(0.7, Math.min(1.2, 0.5 * scale))
-        ctx.stroke()
-        ctx.setLineDash([])
-      }
-      continue
-    }
-    if (r.kind === 'runway') {
-      if (wpx >= 8) {
-        traceRoad(r)
-        ctx.setLineDash([Math.max(5, 22 * scale), Math.max(5, 18 * scale)])
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)'
-        ctx.lineWidth = Math.max(1, Math.min(3, 0.9 * scale))
-        ctx.stroke()
-        ctx.setLineDash([])
-      }
-      continue
-    }
-    if (r.kind === 'highway' || r.kind === 'ring') {
-      if (wpx >= 4.5) {
-        traceRoad(r)
+      if (pass === 0) continue
+      // Lane markings on the big roads once there is room for them.
+      for (const ri of ids) {
+        const r = net.roads[ri]
+        if (r.cls > 3) continue
+        const wpx = r.width * scale
+        if (wpx < 4.5) continue
+        traceNet(ri)
         ctx.setLineDash([Math.max(4, 0.9 * scale * 12), Math.max(4, 0.9 * scale * 9)])
         ctx.strokeStyle = 'rgba(148, 110, 52, 0.55)'
         ctx.lineWidth = Math.max(0.9, Math.min(2.4, 0.45 * scale))
         ctx.stroke()
         ctx.setLineDash([])
       }
-      continue
     }
-    if (r.kind === 'arterial' && wpx >= 6) {
-      traceRoad(r)
-      ctx.setLineDash([Math.max(3, 3 * scale), Math.max(3, 4 * scale)])
-      ctx.strokeStyle = 'rgba(128, 106, 72, 0.42)'
-      ctx.lineWidth = Math.max(0.7, Math.min(1.6, 0.35 * scale))
+  } else {
+    // No network loaded yet: fall back to whatever road list the map carries.
+    for (const r of map.mainRoads) {
+      const [x0, x1, z0, z1] = bboxOf(r)
+      if (!rectVisible(x0, x1, z0, z1, r.width + 8)) continue
+      ctx.beginPath()
+      ctx.moveTo(sx(r.points[0][0]), sy(r.points[0][1]))
+      for (let i = 1; i < r.points.length; i++) ctx.lineTo(sx(r.points[i][0]), sy(r.points[i][1]))
+      ctx.strokeStyle = ROAD_FILL[r.kind] ?? ROAD_FILL.street
+      ctx.lineWidth = Math.max(0.9, r.width * scale)
       ctx.stroke()
-      ctx.setLineDash([])
     }
   }
-
   // 6. Landmark grounds ------------------------------------------------------
   for (const lm of map.landmarks) {
     const reserve = lm.reserve
@@ -692,22 +530,30 @@ export function drawWorldMap(canvas: HTMLCanvasElement, map: WorldMapData, view:
     }
   }
 
-  // District labels (hidden at very close zoom where landmark/road labels take over).
-  if (zoom <= 10) {
+  // Place labels from OpenStreetMap: the district / neighbourhood names the
+  // world actually carries (quarters beat muhalla sectors, biggest wins ties).
+  if (zoom <= 14) {
+    const idx = placeIndex()
     const dFont = Math.round(Math.max(9, Math.min(12.5, cssW * 0.017)))
-    ctx.font = `800 ${dFont}px ${FONT}`
-    for (const d of map.districts) {
-      if (!onScreen(d.x, d.z, 70)) continue
-      const lx = sx(d.x), ly = sy(d.z)
-      const text = d.name.toUpperCase()
-      const tw = ctx.measureText(text).width
-      const x0 = lx - tw / 2 - 6, x1 = lx + tw / 2 + 6
-      const y0 = ly - dFont / 2 - 4, y1 = ly + dFont / 2 + 4
-      if (lx < 24 || lx > cssW - 24 || ly < 14 || ly > cssH - 14) continue
-      if (collides(x0, y0, x1, y1)) continue
-      addBox(x0, y0, x1, y1)
-      ctx.font = `800 ${dFont}px ${FONT}`
-      drawHalod(text, lx, ly, 'center', 'rgba(255, 252, 242, 0.96)', 'rgba(34, 26, 14, 0.88)', 3.2)
+    if (idx) {
+      const cands = idx.areas
+        .filter((a) => a.kind >= 8 && a.kind <= 10 && a.name)
+        .map((a) => ({ a, px: sx(a.x), py: sy(a.z), rpx: Math.sqrt(a.area) * scale }))
+        .filter((c) => c.px > 30 && c.px < cssW - 30 && c.py > 18 && c.py < cssH - 18)
+        .sort((p, q) => (p.a.kind - q.a.kind) || (q.a.area - p.a.area))
+      for (const c of cands) {
+        if (boxes.length > 26) break
+        if (c.rpx < 14) continue
+        const text = c.a.name
+        ctx.font = `800 ${dFont}px ${FONT}`
+        const tw = ctx.measureText(text).width
+        const x0 = c.px - tw / 2 - 6, x1 = c.px + tw / 2 + 6
+        const y0 = c.py - dFont / 2 - 4, y1 = c.py + dFont / 2 + 4
+        if (collides(x0, y0, x1, y1)) continue
+        addBox(x0, y0, x1, y1)
+        ctx.font = `800 ${dFont}px ${FONT}`
+        drawHalod(text, c.px, c.py, 'center', 'rgba(255, 252, 242, 0.96)', 'rgba(34, 26, 14, 0.88)', 3.2)
+      }
     }
   }
 

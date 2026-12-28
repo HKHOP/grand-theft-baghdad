@@ -29,6 +29,9 @@ export interface PlaceArea {
   maxX: number
   minZ: number
   maxZ: number
+  /** Label anchor: centroid of the largest ring. */
+  x: number
+  z: number
   rings: Float32Array[]
 }
 
@@ -106,7 +109,18 @@ export class PlaceIndex {
         rings.push(ring)
         area += ringArea(ring)
       }
-      this.areas.push({ kind, name: names[name] ?? '', area, minX, maxX, minZ, maxZ, rings })
+      // Label anchor: centroid of the biggest ring (map labels).
+      let big = rings[0]
+      let bigA = 0
+      for (const r of rings) {
+        const a = ringArea(r)
+        if (a > bigA) { bigA = a; big = r }
+      }
+      let cx = 0, cz = 0
+      const n = big.length / 2
+      for (let k = 0; k < n; k++) { cx += big[k * 2]; cz += big[k * 2 + 1] }
+      cx /= n; cz /= n
+      this.areas.push({ kind, name: names[name] ?? '', area, minX, maxX, minZ, maxZ, x: cx, z: cz, rings })
     }
 
     for (let i = 0; i < pointCount; i++) {
