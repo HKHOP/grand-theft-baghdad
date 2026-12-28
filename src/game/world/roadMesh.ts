@@ -17,8 +17,46 @@ const ROAD_COLORS: Record<RoadKind, number> = {
 
 const DASH_KINDS = new Set<RoadKind>(['highway', 'ring', 'arterial', 'bridge', 'runway'])
 
-/** Vertical lift of road ribbons above the terrain triangles (m). */
-export const ROAD_LIFT = 0.1
+/** Base vertical lift of road ribbons above the terrain triangles (m). */
+const ROAD_BASE_LIFT = 0.1
+
+/**
+ * Extra lift per road kind, so crossing ribbons never sit on the same plane.
+ * Two coplanar road quads z-fight: the darker kind wins in bands and the road
+ * turns into a blotchy mesh. Stacking by importance also reads correctly —
+ * the highway passes over the street, not under it.
+ */
+export const ROAD_KIND_LIFT: Record<RoadKind, number> = {
+  path: 0.0,
+  alley: 0.006,
+  street: 0.012,
+  arterial: 0.018,
+  ring: 0.024,
+  bridge: 0.030,
+  runway: 0.036,
+  highway: 0.042,
+}
+const MAX_KIND_LIFT = 0.042
+/** Markings sit this far above their own ribbon, always under the next kind. */
+const MARK_LIFT = 0.003
+
+/** Highest road ribbon above the terrain — the physics floor uses this. */
+export const ROAD_LIFT = ROAD_BASE_LIFT + MAX_KIND_LIFT
+
+/** Stable per-road tie-break (0…3 mm) so two same-kind roads that cross
+ *  don't share a plane either. Identical roads hash alike, which is fine —
+ *  the same geometry at the same depth renders the same. */
+function roadTieBreak(name: string): number {
+  let h = 0
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0
+  return (h % 3) * 0.0015
+}
+
+/** Drawn height of a road's ribbon above the terrain (m). */
+export function roadSurfaceLift(kind: RoadKind, name = ''): number {
+  return ROAD_BASE_LIFT + (ROAD_KIND_LIFT[kind] ?? 0) + roadTieBreak(name)
+}
+
 const SAMPLE_STEP = 4
 
 let roadMat: THREE.MeshStandardMaterial | null = null
@@ -102,7 +140,7 @@ export function buildRoadMeshesForChunk(parent: THREE.Object3D, terrain: Terrain
 
   for (const road of roads) {
     if (road.kind === 'bridge') continue
-    const lift = ROAD_LIFT
+    const lift = roadSurfaceLift(road.kind, road.name)
     const color = ROAD_COLORS[road.kind]
     const hw = road.width / 2
     const isRunway = road.kind === 'runway'
@@ -124,7 +162,7 @@ export function buildRoadMeshesForChunk(parent: THREE.Object3D, terrain: Terrain
         let d = carry
         while (d + dashLen <= segLen) {
           const a = d / segLen, e = (d + dashLen) / segLen
-          ribbon(dashes, terrain, x0 + (x1 - x0) * a, z0 + (z1 - z0) * a, x0 + (x1 - x0) * e, z0 + (z1 - z0) * e, dashHw, lift + 0.025, isRunway ? 0xe4dfcf : 0xd8d2bc)
+          ribbon(dashes, terrain, x0 + (x1 - x0) * a, z0 + (z1 - z0) * a, x0 + (x1 - x0) * e, z0 + (z1 - z0) * e, dashHw, lift + MARK_LIFT, isRunway ? 0xe4dfcf : 0xd8d2bc)
           d += period
         }
         carry = d - segLen

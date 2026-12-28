@@ -8,7 +8,7 @@ import { DISTRICTS, RIVER_HALF, SPAWN, tigrisX } from './districts'
 import { LANDMARKS } from './landmarks'
 import { buildAllLandmarks, type LandmarkInstance } from './landmarkBuilders'
 import { ALL_MAIN_ROADS, distToPolyline, localStreetsForChunk, mainRoadPiecesForChunk } from './roads'
-import { buildBridgePiecesForChunk, buildRoadMeshesForChunk, ROAD_LIFT } from './roadMesh'
+import { buildBridgePiecesForChunk, buildRoadMeshesForChunk, roadSurfaceLift } from './roadMesh'
 import { getTerrain, groundAt, type Terrain } from './terrain'
 import { buildTerrainChunkGeometry, terrainMaterial } from './terrainMesh'
 import { buildWater } from './water'
@@ -296,15 +296,17 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
   for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) buildChunk(scx + dx, scz + dz)
 
   /**
-   * Road ribbons are drawn ROAD_LIFT above the terrain, so the physics floor
-   * has to include them — otherwise feet sink through the asphalt. Only the
-   * chunk a point falls in can cover it (road pieces are clipped per chunk),
-   * so this is one map lookup plus a few segment tests. Bridge decks are
-   * excluded: they carry their own box colliders.
+   * Road ribbons are drawn above the terrain (per kind, see roadSurfaceLift),
+   * so the physics floor has to include them — otherwise feet sink through the
+   * asphalt. Only the chunk a point falls in can cover it (road pieces are
+   * clipped per chunk), so this is one map lookup plus a few segment tests.
+   * Where roads overlap the highest ribbon is the one you stand on. Bridge
+   * decks are excluded: they carry their own box colliders.
    */
   const roadLiftAt = (x: number, z: number): number => {
     const chunk = chunks.get(`${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}`)
     if (!chunk) return 0
+    let best = 0
     for (const r of chunk.roads) {
       if (r.kind === 'bridge') continue
       const hw = r.width / 2
@@ -316,9 +318,12 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
         if (pz > maxZ) maxZ = pz
       }
       if (x < minX - hw || x > maxX + hw || z < minZ - hw || z > maxZ + hw) continue
-      if (distToPolyline(x, z, r.points) <= hw) return ROAD_LIFT
+      if (distToPolyline(x, z, r.points) <= hw) {
+        const lift = roadSurfaceLift(r.kind, r.name)
+        if (lift > best) best = lift
+      }
     }
-    return 0
+    return best
   }
 
   const ground = (x: number, z: number) => groundAt(terrain, x, z) + roadLiftAt(x, z)
