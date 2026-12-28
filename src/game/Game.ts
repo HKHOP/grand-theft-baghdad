@@ -465,9 +465,12 @@ export function createGame(
     lastSimNow = now
     if (elapsed > 1) elapsed = 1
     simAcc += elapsed
+    // Up to a full second of catch-up: a hidden tab's timer is throttled to
+    // ~1 Hz, and this way one wake-up still advances the whole second at
+    // real speed instead of slipping into slow motion.
     let steps = 0
-    while (simAcc >= SIM_STEP && steps < 24) { simAcc -= SIM_STEP; simulate(SIM_STEP); steps++ }
-    if (steps >= 24) simAcc = 0
+    while (simAcc >= SIM_STEP && steps < 60) { simAcc -= SIM_STEP; simulate(SIM_STEP); steps++ }
+    if (steps >= 60) simAcc = 0
   }
   // Timer backup: rAF stops when the window is hidden or occluded, timers
   // keep running — this is what keeps a backgrounded host in sync.
