@@ -146,7 +146,9 @@ export function createGame(
   updatePlayersHud()
 
   // --- Input / camera ---------------------------------------------------
-  const cam = new ThirdPersonCamera(colliders, ground)
+  // The camera's floor is the TERRAIN, never a bridge deck: with the deck in
+  // it, standing under a bridge pushed the lens up through the slab.
+  const cam = new ThirdPersonCamera(colliders, (x, z) => ground(x, z, -Infinity))
   const input = new InputManager(renderer.domElement, sensitivity)
   const touch = isTouch ? new TouchControls(container, input) : null
 

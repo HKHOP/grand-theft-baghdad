@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { MeshBuilder } from './geometry'
 import { ROAD_STYLES, type RoadNetwork, type RoadRecord, type RoadStyle } from './RoadNetwork'
 import type { Terrain } from './terrain'
+import type { BoxCollider } from './types'
 
 /**
  * Road rendering on top of the OSM network (RoadNetwork.ts).
@@ -345,7 +346,7 @@ function findJunctions(lines: SampleLine[]): Junction[] {
         const den = rx * sz2 - rz * sx2
         const la = Math.hypot(rx, rz), lb = Math.hypot(sx2, sz2)
         if (la < 1e-4 || lb < 1e-4) continue
-        if (Math.abs(den) < la * lb * 0.25) continue // too parallel to be a junction
+        if (Math.abs(den) < la * lb * 0.12) continue // too parallel to be a junction
         const t = ((cx - ax) * sz2 - (cz - az) * sx2) / den
         const u = ((cx - ax) * rz - (cz - az) * rx) / den
         if (t < -0.002 || t > 1.002 || u < -0.002 || u > 1.002) continue
@@ -388,6 +389,110 @@ function drawJunction(b: MeshBuilder, terrain: Terrain, j: Junction) {
       p[0], groundY(terrain, p[0], p[1], j.lift), p[1],
       j.color, 1, 0, 1, 0,
     )
+  }
+}
+
+/** Triangle wound so its face points up (+Y). */
+function triUp(
+  b: MeshBuilder, terrain: Terrain,
+  px: number, pz: number, qx: number, qz: number, rx: number, rz: number,
+  lift: number, color: number,
+) {
+  const area = (qx - px) * (rz - pz) - (rx - px) * (qz - pz)
+  const py = groundY(terrain, px, pz, lift)
+  const qy = groundY(terrain, qx, qz, lift)
+  const ry = groundY(terrain, rx, rz, lift)
+  if (area <= 0) b.tri(px, py, pz, qx, qy, qz, rx, ry, rz, color, 1, 0, 1, 0)
+  else b.tri(px, py, pz, rx, ry, rz, qx, qy, qz, color, 1, 0, 1, 0)
+}
+
+/**
+ * Gore fills: where a road SPLITS off (or merges into) another — a motorway
+ * fork, an off-ramp peeling away, a Y junction — the two ways touch at one
+ * node and then diverge, so there is an asphalt-coloured wedge of bare ground
+ * between them that no ribbon covers. This walks both roads away from the
+ * shared node and fills the strip between their facing edges until they have
+ * separated into two independent carriageways.
+ */
+function fillGores(b: MeshBuilder, terrain: Terrain, lines: SampleLine[]) {
+  const CELL = 12
+  const grid = new Map<number, Array<{ li: number; si: number }>>()
+  for (let li = 0; li < lines.length; li++) {
+    const l = lines[li]
+    if (l.bridge) continue
+    for (let si = 0; si < l.xs.length; si++) {
+      const k = Math.floor(l.xs[si] / CELL) * 100003 + Math.floor(l.zs[si] / CELL)
+      let bucket = grid.get(k)
+      if (!bucket) { bucket = []; grid.set(k, bucket) }
+      bucket.push({ li, si })
+    }
+  }
+  const seen = new Set<string>()
+  const MAX_SEP = 46
+
+  for (const bucket of grid.values()) {
+    for (let i = 0; i < bucket.length; i++) {
+      for (let j = i + 1; j < bucket.length; j++) {
+        const a = bucket[i], c = bucket[j]
+        if (a.li === c.li) continue
+        const A = lines[a.li], B = lines[c.li]
+        const ax = A.xs[a.si], az = A.zs[a.si]
+        const bx = B.xs[c.si], bz = B.zs[c.si]
+        if (Math.hypot(ax - bx, az - bz) > 3.5) continue
+        const key = `${Math.min(a.li, c.li)}:${Math.max(a.li, c.li)}:${Math.round((ax + bx) / 4)}:${Math.round((az + bz) / 4)}`
+        if (seen.has(key)) continue
+        seen.add(key)
+
+        // Which way does each road run away from the shared node? Pick the
+        // direction pair that diverges fastest (a split, not a continuation).
+        let bestScore = 0, da = 1, db = 1
+        for (const sa of [1, -1]) {
+          for (const sb of [1, -1]) {
+            const ka = a.si + sa * 3, kb = c.si + sb * 3
+            if (ka < 0 || ka >= A.xs.length || kb < 0 || kb >= B.xs.length) continue
+            const sep = Math.hypot(A.xs[ka] - B.xs[kb], A.zs[ka] - B.zs[kb])
+            if (sep > bestScore) { bestScore = sep; da = sa; db = sb }
+          }
+        }
+        if (bestScore < 6) continue // no real fork — just a shared node on the same line
+
+        const lift = Math.max(A.lift, B.lift) + 0.0004
+        const color = A.lift >= B.lift ? A.color : B.color
+        // Facing edge of each road at sample k, or null past the end.
+        const innerEdge = (L: SampleLine, s: number, si: number, other: SampleLine, so: number): [number, number] | null => {
+          if (si < 0 || si >= L.xs.length) return null
+          const nx = si + 0 < L.xs.length - 1 ? si + 1 : si
+          const pv = si > 0 ? si - 1 : si
+          const dx = L.xs[nx] - L.xs[pv], dz = L.zs[nx] - L.zs[pv]
+          const len = Math.hypot(dx, dz)
+          if (len < 1e-4) return null
+          let ex = -dz / len, ez = dx / len
+          // Point the edge offset towards the other road.
+          const dxo = other.xs[so] - L.xs[si], dzo = other.zs[so] - L.zs[si]
+          if (ex * dxo + ez * dzo < 0) { ex = -ex; ez = -ez }
+          return [L.xs[si] + ex * L.hw, L.zs[si] + ez * L.hw]
+        }
+
+        let prevA: [number, number] | null = null
+        let prevB: [number, number] | null = null
+        for (let k = 0; k < 26; k++) {
+          const sa = a.si + da * k, sb = c.si + db * k
+          if (sa < 0 || sa >= A.xs.length || sb < 0 || sb >= B.xs.length) break
+          const sep = Math.hypot(A.xs[sa] - B.xs[sb], A.zs[sa] - B.zs[sb])
+          if (k > 0 && sep > MAX_SEP) break
+          const ea = innerEdge(A, da, sa, B, sb)
+          const eb = innerEdge(B, db, sb, A, sa)
+          if (!ea || !eb) break
+          if (prevA && prevB) {
+            // Fill the quad between the previous and current facing edges.
+            triUp(b, terrain, prevA[0], prevA[1], prevB[0], prevB[1], eb[0], eb[1], lift, color)
+            triUp(b, terrain, prevA[0], prevA[1], eb[0], eb[1], ea[0], ea[1], lift, color)
+          }
+          prevA = ea
+          prevB = eb
+        }
+      }
+    }
   }
 }
 
@@ -445,6 +550,128 @@ function emitRun(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, l: Sampl
   emitDashes(dashes, terrain, l, junctions)
 }
 
+/** One vertical face of a box pier: walk direction × up = outward normal. */
+function pierFace(
+  b: MeshBuilder, cx: number, cz: number, wx: number, wz: number, half: number,
+  yBot: number, yTop: number, nx: number, nz: number, color: number, shade: number,
+) {
+  const x0 = cx - wx * half, z0 = cz - wz * half
+  const x1 = cx + wx * half, z1 = cz + wz * half
+  wallQuad(b, x0, z0, yBot, yTop, x1, z1, yBot, yTop, nx, nz, color, shade)
+}
+
+const PIER_SPACING = 38
+const PIER_COLOR = 0xb3a892
+
+/**
+ * Concrete piers under a bridge deck. Placed on a global spacing from the way's
+ * start so a pier belongs to exactly one chunk and neighbouring chunks agree.
+ */
+interface PierSpot { x: number; z: number; ux: number; uz: number; gy: number; top: number }
+
+/** Where the piers of one bridge way fall inside a chunk square. */
+function pierSpots(
+  terrain: Terrain, net: RoadNetwork, ri: number,
+  minX: number, maxX: number, minZ: number, maxZ: number,
+): PierSpot[] {
+  const out: PierSpot[] = []
+  const r = net.roads[ri]
+  let acc = PIER_SPACING * 0.5
+  for (let i = r.start; i < r.start + r.count - 1; i++) {
+    const ax = net.x(i), az = net.z(i), bx = net.x(i + 1), bz = net.z(i + 1)
+    const len = Math.hypot(bx - ax, bz - az)
+    if (len < 1e-4) continue
+    while (acc <= len) {
+      const t = acc / len
+      acc += PIER_SPACING
+      const x = ax + (bx - ax) * t, z = az + (bz - az) * t
+      if (x < minX || x >= maxX || z < minZ || z >= maxZ) continue
+      const top = bridgeHeightAt(net, terrain, ri, x, z) - DECK_SKIRT
+      const gy = terrain.meshHeightAt(x, z)
+      if (top - gy < 1.2) continue // ramp reaches the ground here — no pier needed
+      out.push({ x, z, ux: (bx - ax) / len, uz: (bz - az) / len, gy, top })
+    }
+    acc -= len
+  }
+  return out
+}
+
+function emitPiers(
+  b: MeshBuilder, terrain: Terrain, net: RoadNetwork, ri: number,
+  minX: number, maxX: number, minZ: number, maxZ: number,
+) {
+  const hw = net.roads[ri].width * 0.42
+  const along = 1.1
+  for (const p of pierSpots(terrain, net, ri, minX, maxX, minZ, maxZ)) {
+    const { x, z, ux, uz, gy, top } = p
+    const nx = -uz, nz = ux
+    // +u face walks along -n, -u walks +n, +n walks +u, -n walks -u.
+    pierFace(b, x + ux * along, z + uz * along, -nx, -nz, hw, gy - 0.4, top, ux, uz, PIER_COLOR, 0.9)
+    pierFace(b, x - ux * along, z - uz * along, nx, nz, hw, gy - 0.4, top, -ux, -uz, PIER_COLOR, 0.8)
+    pierFace(b, x + nx * hw, z + nz * hw, ux, uz, along, gy - 0.4, top, nx, nz, PIER_COLOR, 0.96)
+    pierFace(b, x - nx * hw, z - nz * hw, -ux, -uz, along, gy - 0.4, top, -nx, -nz, PIER_COLOR, 0.86)
+  }
+}
+
+const PARAPET_PIECE = 3
+const PARAPET_THICK = 0.22
+
+/**
+ * Solid bits of the road network: bridge piers and parapets, as box colliders.
+ * Parapets are chopped into ~3 m AABBs so a curve never blocks the whole deck.
+ */
+export function roadCollidersForChunk(
+  terrain: Terrain, net: RoadNetwork, cx: number, cz: number,
+): BoxCollider[] {
+  const out: BoxCollider[] = []
+  const minX = cx * ROAD_CHUNK, maxX = minX + ROAD_CHUNK
+  const minZ = cz * ROAD_CHUNK, maxZ = minZ + ROAD_CHUNK
+  for (const ri of net.roadsInChunk(cx, cz)) {
+    const r = net.roads[ri]
+    if (!r.bridge) continue
+    const hw = r.width * 0.42
+    const along = 1.1
+    for (const p of pierSpots(terrain, net, ri, minX, maxX, minZ, maxZ)) {
+      const ex = Math.abs(p.ux) * along + Math.abs(-p.uz) * hw
+      const ez = Math.abs(p.uz) * along + Math.abs(p.ux) * hw
+      out.push({
+        minX: p.x - ex, maxX: p.x + ex, minZ: p.z - ez, maxZ: p.z + ez,
+        height: p.top, base: p.gy - 0.4, kind: 'bridge',
+      })
+    }
+    const rail = r.width / 2 - 0.09
+    for (const run of roadRunsInChunk(net, r, minX, maxX, minZ, maxZ)) {
+      for (let i = 0; i + 3 < run.length; i += 2) {
+        const ax = run[i], az = run[i + 1], bx = run[i + 2], bz = run[i + 3]
+        const len = Math.hypot(bx - ax, bz - az)
+        if (len < 1e-4) continue
+        const ux = (bx - ax) / len, uz = (bz - az) / len
+        const nx = -uz, nz = ux
+        const n = Math.max(1, Math.ceil(len / PARAPET_PIECE))
+        for (let k = 0; k < n; k++) {
+          const t0 = k / n, t1 = (k + 1) / n
+          const x0 = ax + (bx - ax) * t0, z0 = az + (bz - az) * t0
+          const x1 = ax + (bx - ax) * t1, z1 = az + (bz - az) * t1
+          const deck = Math.max(
+            bridgeHeightAt(net, terrain, ri, x0, z0),
+            bridgeHeightAt(net, terrain, ri, x1, z1),
+          )
+          for (const s of [1, -1]) {
+            const o0x = x0 + nx * rail * s, o0z = z0 + nz * rail * s
+            const o1x = x1 + nx * rail * s, o1z = z1 + nz * rail * s
+            out.push({
+              minX: Math.min(o0x, o1x) - PARAPET_THICK, maxX: Math.max(o0x, o1x) + PARAPET_THICK,
+              minZ: Math.min(o0z, o1z) - PARAPET_THICK, maxZ: Math.max(o0z, o1z) + PARAPET_THICK,
+              height: deck + PARAPET, base: deck - DECK_SKIRT, kind: 'bridge',
+            })
+          }
+        }
+      }
+    }
+  }
+  return out
+}
+
 /** Bridge span: a level deck with side skirts and parapets. */
 function emitBridge(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, net: RoadNetwork, l: SampleLine) {
   const { xs, zs, hw, color } = l
@@ -462,11 +689,12 @@ function emitBridge(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, net: 
     // Underside of the slab — the deck is a solid box, so walking under a
     // bridge you see its soffit, not the sky through a hole.
     const uy0 = ay - DECK_SKIRT, uy1 = by - DECK_SKIRT
+    // Wound opposite to the deck top so the face normal points DOWN.
     b.quad(
       ax + sx * hw, uy0, az + sz * hw,
-      bx + sx * hw, uy1, bz + sz * hw,
-      bx - sx * hw, uy1, bz - sz * hw,
       ax - sx * hw, uy0, az - sz * hw,
+      bx - sx * hw, uy1, bz - sz * hw,
+      bx + sx * hw, uy1, bz + sz * hw,
       SOFFIT_COLOR, 1, 0, -1, 0,
     )
     for (const s of [1, -1]) {
@@ -525,6 +753,7 @@ export function buildRoadMeshesForChunk(
     const lift = style.lift + tieBreak(ri)
     const hw = r.width / 2
     const deckY = r.bridge ? bridgeDeckY(net, terrain, ri) : 0
+    if (r.bridge) emitPiers(b, terrain, net, ri, minX, maxX, minZ, maxZ)
     for (const run of roadRunsInChunk(net, r, minX, maxX, minZ, maxZ)) {
       const { xs, zs } = resample(run, style.step)
       if (xs.length < 2) continue
@@ -540,6 +769,7 @@ export function buildRoadMeshesForChunk(
     else emitRun(b, dashes, terrain, l, junctions)
   }
   for (const j of junctions) drawJunction(b, terrain, j)
+  fillGores(b, terrain, lines)
 
   if (!b.isEmpty) {
     const mesh = new THREE.Mesh(b.build(), roadMaterial())

@@ -8,7 +8,7 @@ import { DISTRICTS, RIVER_HALF, SPAWN, tigrisX } from './districts'
 import { LANDMARKS } from './landmarks'
 import { buildAllLandmarks, type LandmarkInstance } from './landmarkBuilders'
 import { ALL_MAIN_ROADS } from './roads'
-import { bridgeHeightAt, buildRoadMeshesForChunk } from './roadMesh'
+import { bridgeHeightAt, buildRoadMeshesForChunk, roadCollidersForChunk } from './roadMesh'
 import { roadNetwork, toMapRoads } from './RoadNetwork'
 import { getTerrain, groundAt, type Terrain } from './terrain'
 import { buildTerrainChunkGeometry, terrainMaterial } from './terrainMesh'
@@ -156,7 +156,10 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
 
     // Real OSM roads: streamed per chunk from the loaded network.
     const net = roadNetwork()
-    if (net) buildRoadMeshesForChunk(group, terrain, net, cx, cz)
+    if (net) {
+      buildRoadMeshesForChunk(group, terrain, net, cx, cz)
+      chunkCols.push(...roadCollidersForChunk(terrain, net, cx, cz))
+    }
 
     if (!strip) {
       // City fabric: buildings, tahrir ring, colliders, trees.
