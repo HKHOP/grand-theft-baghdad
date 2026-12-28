@@ -7,8 +7,9 @@ import { buildChunkFabric, buildTreeMeshes } from './buildings'
 import { DISTRICTS, RIVER_HALF, SPAWN, tigrisX } from './districts'
 import { LANDMARKS } from './landmarks'
 import { buildAllLandmarks, type LandmarkInstance } from './landmarkBuilders'
-import { ALL_MAIN_ROADS, distToPolyline, localStreetsForChunk, mainRoadPiecesForChunk } from './roads'
-import { buildBridgePiecesForChunk, buildRoadMeshesForChunk, roadSurfaceLift } from './roadMesh'
+import { ALL_MAIN_ROADS } from './roads'
+import { bridgeDeckY, buildRoadMeshesForChunk } from './roadMesh'
+import { roadNetwork, toMapRoads } from './RoadNetwork'
 import { getTerrain, groundAt, type Terrain } from './terrain'
 import { buildTerrainChunkGeometry, terrainMaterial } from './terrainMesh'
 import { buildWater } from './water'
@@ -153,14 +154,11 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
     tMesh.matrixAutoUpdate = false
     group.add(tMesh)
 
-    if (!strip) {
-      // Roads: local grid streets + clipped pieces of the explicit network.
-      chunkRoads.push(...localStreetsForChunk(terrain, minX, maxX, minZ, maxZ))
-      chunkRoads.push(...mainRoadPiecesForChunk(minX, maxX, minZ, maxZ))
-      // Bridges slicing through this chunk.
-      chunkRoads.push(...buildBridgePiecesForChunk(group, chunkCols, BRIDGES, minX, maxX, minZ, maxZ))
-      buildRoadMeshesForChunk(group, terrain, chunkRoads)
+    // Real OSM roads: streamed per chunk from the loaded network.
+    const net = roadNetwork()
+    if (net) buildRoadMeshesForChunk(group, terrain, net, cx, cz)
 
+    if (!strip) {
       // City fabric: buildings, tahrir ring, colliders, trees.
       const fabric = buildChunkFabric(terrain, cx, cz, seed)
       chunkCols.push(...fabric.colliders)
@@ -313,37 +311,41 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
    * decks are excluded: they carry their own box colliders.
    */
   const roadLiftAt = (x: number, z: number): number => {
-    const chunk = chunks.get(`${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}`)
-    if (!chunk) return 0
-    let best = 0
-    for (const r of chunk.roads) {
-      if (r.kind === 'bridge') continue
-      const hw = r.width / 2
-      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
-      for (const [px, pz] of r.points) {
-        if (px < minX) minX = px
-        if (px > maxX) maxX = px
-        if (pz < minZ) minZ = pz
-        if (pz > maxZ) maxZ = pz
-      }
-      if (x < minX - hw || x > maxX + hw || z < minZ - hw || z > maxZ + hw) continue
-      if (distToPolyline(x, z, r.points) <= hw) {
-        const lift = roadSurfaceLift(r.kind, r.name)
-        if (lift > best) best = lift
-      }
-    }
-    return best
+    const net = roadNetwork()
+    return net ? net.liftAt(x, z) : 0
   }
 
-  const ground = (x: number, z: number) => groundAt(terrain, x, z) + roadLiftAt(x, z)
+  // Bridge decks are absolute surfaces (they can be far above the ground, or
+  // over the Tigris), so they are checked separately from the small ribbon
+  // lift. Deck heights are cached per road.
+  const deckCache = new Map<number, number>()
+  const bridgeDeckAt = (x: number, z: number): number => {
+    const net = roadNetwork()
+    if (!net) return -Infinity
+    const ri = net.bridgeRoadAt(x, z)
+    if (ri < 0) return -Infinity
+    let y = deckCache.get(ri)
+    if (y === undefined) {
+      y = bridgeDeckY(net, terrain, ri)
+      deckCache.set(ri, y)
+    }
+    return y
+  }
+
+  const ground = (x: number, z: number) =>
+    Math.max(groundAt(terrain, x, z) + roadLiftAt(x, z), bridgeDeckAt(x, z))
   const surfaceAt = (x: number, z: number): 'road' | 'sand' => (roadLiftAt(x, z) > 0 ? 'road' : 'sand')
   const qcfg = QUALITY_VIEW[opts.quality ?? 'high']
   scene.fog = new THREE.Fog(FOG_COLOR, qcfg.fogNear, qcfg.fogFar)
 
+  // HUD maps draw the real network's major roads (and nothing procedural).
+  const netRoads = roadNetwork()
+  const mapRoads = netRoads ? toMapRoads(netRoads) : []
+
   const map: WorldMapData = {
     colliders,
-    roads,
-    mainRoads: strip ? [] : ALL_MAIN_ROADS,
+    roads: mapRoads as unknown as Road[],
+    mainRoads: mapRoads as unknown as Road[],
     districts: DISTRICTS,
     landmarks: strip ? [] : LANDMARKS.map((l) => ({ name: l.name, x: l.x, z: l.z, district: l.district, label: l.label, reserve: l.reserve })),
     spawn: SPAWN,

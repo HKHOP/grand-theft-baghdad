@@ -5,6 +5,7 @@ import { InputManager } from './input/InputManager'
 import { TouchControls } from './input/TouchControls'
 import { ThirdPersonCamera, cameraRelativeWish } from './camera/ThirdPersonCamera'
 import { buildWorld } from './world/World'
+import { loadRoadNetwork } from './world/RoadNetwork'
 import { Character } from './character/Character'
 import { Multiplayer } from './multiplayer/Multiplayer'
 import { colorForId, makeRoomCode, type RemoteInput } from './multiplayer/protocol'
@@ -31,6 +32,11 @@ interface PeerState {
  * Play / Host / Join. dispose() tears everything down (RAF, listeners,
  * GPU resources, HUD, network) so returning to the menu frees the frame.
  */
+/** Fetch + parse the OSM road network before the world is built. */
+export async function preloadWorld(): Promise<void> {
+  await loadRoadNetwork()
+}
+
 export function createGame(
   container: HTMLElement,
   options: GameSessionOptions,

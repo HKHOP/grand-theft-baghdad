@@ -192,7 +192,9 @@ async function startGame(mode: GameMode, code?: string) {
   try {
     // Staged progress over the real load: fetch chunk → build world → ready.
     const mod = await import('../game/Game')
-    setLoad(68, 'Building the streets…')
+    setLoad(55, 'Loading Baghdad’s streets…')
+    await mod.preloadWorld()
+    setLoad(70, 'Building the streets…')
     await nextFrame()
     gameRoot.hidden = false
     menuEl.hidden = true

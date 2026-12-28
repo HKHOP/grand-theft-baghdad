@@ -1,0 +1,250 @@
+import roadsUrl from './roads.bin?url'
+
+/**
+ * Baghdad's real road network, loaded from OpenStreetMap.
+ *
+ * `roads.bin` holds every highway way inside the city boundary (classes
+ * motorway…living_street plus their links), simplified to 3–4 m and packed as
+ * int16 world metres:
+ *
+ *   'GTBR' | uint32 roads | uint32 points
+ *   per road:  uint8 class, uint8 width(m), uint16 pointCount
+ *   then every point as int16 x, int16 z
+ *
+ * The network is streamed: chunks ask for the roads whose bounding box
+ * overlaps them, and a point query answers "is there asphalt here, and how
+ * high is it" for the physics floor.
+ */
+
+export const ROAD_CLASS_NAMES = [
+  'motorway', 'trunk', 'primary', 'secondary', 'tertiary',
+  'residential', 'unclassified', 'living_street',
+  'motorway_link', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link',
+] as const
+
+export interface RoadStyle {
+  /** Asphalt colour (hex). */
+  color: number
+  /** Extra lift above the terrain so crossing ribbons never share a plane. */
+  lift: number
+  /** Polyline sampling step for the ribbon (m) — fine on big roads, coarse on lanes. */
+  step: number
+  /** Dashed centre line, if this class gets one. */
+  dash?: { len: number; period: number; hw: number; color: number }
+}
+
+/** Per-class rendering + stacking attributes. Bigger roads draw on top. */
+export const ROAD_STYLES: RoadStyle[] = [
+  { color: 0x4a4f57, lift: 0.030, step: 8, dash: { len: 6, period: 16, hw: 0.22, color: 0xd9d3bd } }, // motorway
+  { color: 0x4f545c, lift: 0.026, step: 8, dash: { len: 6, period: 16, hw: 0.2, color: 0xd9d3bd } },  // trunk
+  { color: 0x555a62, lift: 0.022, step: 8, dash: { len: 5, period: 13, hw: 0.18, color: 0xd8d2bc } }, // primary
+  { color: 0x5b6068, lift: 0.018, step: 9, dash: { len: 4.5, period: 12, hw: 0.17, color: 0xd6d0ba } }, // secondary
+  { color: 0x616670, lift: 0.014, step: 10, dash: { len: 4, period: 12, hw: 0.15, color: 0xd0cab4 } }, // tertiary
+  { color: 0x6b6f76, lift: 0.006, step: 14 },                                                       // residential
+  { color: 0x6f7278, lift: 0.006, step: 14 },                                                       // unclassified
+  { color: 0x77797e, lift: 0.004, step: 14 },                                                       // living_street
+  { color: 0x565b63, lift: 0.032, step: 8 },                                                        // motorway_link
+  { color: 0x565b63, lift: 0.028, step: 8 },                                                        // trunk_link
+  { color: 0x5b6068, lift: 0.024, step: 8 },                                                        // primary_link
+  { color: 0x60656d, lift: 0.020, step: 9 },                                                        // secondary_link
+  { color: 0x666b74, lift: 0.016, step: 10 },                                                       // tertiary_link
+]
+
+/** Highest ribbon above the terrain (m) — the physics floor adds this. */
+export const ROAD_MAX_LIFT = 0.034
+
+export interface RoadRecord {
+  cls: number
+  width: number
+  /** Bit flags from OSM: 1 = bridge, 2 = tunnel. */
+  flags: number
+  bridge: boolean
+  /** First point index in the flat point array. */
+  start: number
+  count: number
+  minX: number; maxX: number; minZ: number; maxZ: number
+}
+
+const CHUNK = 256
+const QUERY_CELL = 64
+
+export class RoadNetwork {
+  readonly roads: RoadRecord[] = []
+  private px: Int16Array
+  private pz: Int16Array
+  private chunkIndex: Map<number, number[]> = new Map()
+  private cellIndex: Map<number, number[]> = new Map()
+  private liftCache: Map<number, number> = new Map()
+
+  constructor(buf: ArrayBuffer) {
+    const head = new DataView(buf)
+    if (buf.byteLength < 16 || head.getUint32(0, true) !== 0x52425447) {
+      throw new Error('roads.bin: bad header')
+    }
+    const n = head.getUint32(4, true)
+    const nPts = head.getUint32(8, true)
+    let o = 12
+    const meta: Array<[number, number, number, number]> = []
+    for (let i = 0; i < n; i++) {
+      const cls = head.getUint8(o)
+      const width = head.getUint8(o + 1)
+      const count = head.getUint16(o + 2, true)
+      const flags = head.getUint8(o + 4)
+      o += 5
+      meta.push([cls, count, width, flags])
+    }
+    this.px = new Int16Array(nPts)
+    this.pz = new Int16Array(nPts)
+    for (let i = 0; i < nPts; i++) {
+      this.px[i] = head.getInt16(o + i * 4, true)
+      this.pz[i] = head.getInt16(o + i * 4 + 2, true)
+    }
+    let p = 0
+    for (const [cls, count, width, flags] of meta) {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+      for (let i = p; i < p + count; i++) {
+        const x = this.px[i], z = this.pz[i]
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (z < minZ) minZ = z
+        if (z > maxZ) maxZ = z
+      }
+      this.roads.push({ cls, width, flags, bridge: (flags & 1) !== 0, start: p, count, minX, maxX, minZ, maxZ })
+      p += count
+    }
+  }
+
+  /** Road indices whose bounding box overlaps the chunk cell (cx, cz). */
+  roadsInChunk(cx: number, cz: number): number[] {
+    const key = cx * 100003 + cz
+    const hit = this.chunkIndex.get(key)
+    if (hit) return hit
+    const minX = cx * CHUNK, maxX = minX + CHUNK
+    const minZ = cz * CHUNK, maxZ = minZ + CHUNK
+    const list: number[] = []
+    for (let i = 0; i < this.roads.length; i++) {
+      const r = this.roads[i]
+      if (r.maxX >= minX && r.minX <= maxX && r.maxZ >= minZ && r.minZ <= maxZ) list.push(i)
+    }
+    this.chunkIndex.set(key, list)
+    return list
+  }
+
+  private roadsNear(x: number, z: number): number[] | undefined {
+    const key = Math.floor(x / QUERY_CELL) * 100003 + Math.floor(z / QUERY_CELL)
+    let hit = this.cellIndex.get(key)
+    if (hit) return hit
+    const cminX = Math.floor(x / QUERY_CELL) * QUERY_CELL
+    const cminZ = Math.floor(z / QUERY_CELL) * QUERY_CELL
+    const maxX = cminX + QUERY_CELL, maxZ = cminZ + QUERY_CELL
+    hit = []
+    for (let i = 0; i < this.roads.length; i++) {
+      const r = this.roads[i]
+      if (r.maxX >= cminX && r.minX <= maxX && r.maxZ >= cminZ && r.minZ <= maxZ) hit.push(i)
+    }
+    this.cellIndex.set(key, hit)
+    return hit
+  }
+
+  /**
+   * Height of the road surface above the terrain at (x, z), 0 when off-road.
+   * Physics uses this so feet stand on the visible asphalt, not the sand
+   * underneath it.
+   */
+  liftAt(x: number, z: number): number {
+    const key = (Math.floor(x / 16) * 65536) + Math.floor(z / 16)
+    const cached = this.liftCache.get(key)
+    if (cached !== undefined) return cached
+    const list = this.roadsNear(x, z)
+    let best = 0
+    if (list) {
+      for (const ri of list) {
+        const r = this.roads[ri]
+        if (r.bridge) continue // bridge decks are separate surfaces (see deckRoadAt)
+        const hw = r.width / 2
+        if (x < r.minX - hw || x > r.maxX + hw || z < r.minZ - hw || z > r.maxZ + hw) continue
+        if (this.distToRoad(ri, x, z) <= hw) {
+          const lift = ROAD_STYLES[r.cls].lift + ((ri * 2654435761) % 1000) / 1000 * 0.0015
+          if (lift > best) best = lift
+        }
+      }
+    }
+    if (this.liftCache.size > 200000) this.liftCache.clear()
+    this.liftCache.set(key, best)
+    return best
+  }
+
+  /** Road index of a bridge deck at (x,z), or -1. Physics stands on it. */
+  bridgeRoadAt(x: number, z: number): number {
+    const list = this.roadsNear(x, z)
+    if (!list) return -1
+    let best = -1
+    let bestLift = -1
+    for (const ri of list) {
+      const r = this.roads[ri]
+      if (!r.bridge) continue
+      const hw = r.width / 2
+      if (x < r.minX - hw || x > r.maxX + hw || z < r.minZ - hw || z > r.maxZ + hw) continue
+      if (this.distToRoad(ri, x, z) <= hw) {
+        const lift = ROAD_STYLES[r.cls].lift
+        if (lift > bestLift) { bestLift = lift; best = ri }
+      }
+    }
+    return best
+  }
+
+  distToRoad(ri: number, x: number, z: number): number {
+    const r = this.roads[ri]
+    const s = r.start, e = r.start + r.count
+    let best = Infinity
+    for (let i = s; i + 1 < e; i++) {
+      const ax = this.px[i], az = this.pz[i]
+      const bx = this.px[i + 1], bz = this.pz[i + 1]
+      const dx = bx - ax, dz = bz - az
+      const l2 = dx * dx + dz * dz
+      let t = l2 > 0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0
+      t = t < 0 ? 0 : t > 1 ? 1 : t
+      const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t))
+      if (d < best) best = d
+    }
+    return best
+  }
+
+  /** Point accessors for the mesh builder. */
+  x(i: number): number { return this.px[i] }
+  z(i: number): number { return this.pz[i] }
+}
+
+/** Map-friendly view of the network's major roads (HUD minimap / world map). */
+export function toMapRoads(net: RoadNetwork): Array<{ name: string; kind: string; width: number; points: Array<[number, number]> }> {
+  const out: Array<{ name: string; kind: string; width: number; points: Array<[number, number]> }> = []
+  for (const r of net.roads) {
+    const major = r.cls <= 4 || r.cls >= 8
+    if (!major) continue
+    const kind = r.cls <= 1 ? 'highway' : r.cls <= 3 ? 'arterial' : 'street'
+    const points: Array<[number, number]> = []
+    for (let k = r.start; k < r.start + r.count; k++) points.push([net.x(k), net.z(k)])
+    out.push({ name: '', kind, width: r.width, points })
+  }
+  return out
+}
+
+let network: RoadNetwork | null = null
+
+/** The loaded network, or null before `loadRoadNetwork()` resolves. */
+export function roadNetwork(): RoadNetwork | null {
+  return network
+}
+
+export async function loadRoadNetwork(): Promise<RoadNetwork | null> {
+  if (network) return network
+  try {
+    const res = await fetch(roadsUrl)
+    const buf = await res.arrayBuffer()
+    network = new RoadNetwork(buf)
+    return network
+  } catch (err) {
+    console.warn('[roads] could not load the OSM road network', err)
+    return null
+  }
+}
