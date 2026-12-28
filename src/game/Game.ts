@@ -330,6 +330,14 @@ export function createGame(
   }
 
   // --- Loop -------------------------------------------------------------
+  // Simulation is DECOUPLED from rendering. rAF owns the drawing; the real
+  // 60 Hz simulation (input, movement, host authority, snapshots) is pumped
+  // both from rAF and from a plain timer, so an unfocused or occluded window
+  // — where rAF is throttled or suspended — keeps simulating instead of
+  // freezing while everybody else keeps moving.
+  const SIM_STEP = 1 / 60
+  let simAcc = 0
+  let lastSimNow = performance.now()
   let raf = 0
   let disposed = false
   let snapTimer = 0
@@ -373,18 +381,20 @@ export function createGame(
     }
   }
   window.addEventListener('keydown', onKey)
+  // Losing focus must NOT pause a multiplayer game: while the host's window
+  // is in the background the host is still the authority for every player,
+  // and a client that stops sending inputs goes out of sync with everyone
+  // else. Only the solo game auto-pauses; online, focus loss just drops your
+  // own input (window blur clears the held keys) and you fall behind.
+  const autoPauseOnFocusLoss = options.mode === 'solo'
   const offLock = input.onLockChange((locked) => {
-    if (!locked && !paused && !disposed) openPause()
+    if (!locked && !paused && !disposed && autoPauseOnFocusLoss) openPause()
   })
-  const onVisibility = () => { if (document.hidden) openPause() }
+  const onVisibility = () => { if (document.hidden && autoPauseOnFocusLoss) openPause() }
   document.addEventListener('visibilitychange', onVisibility)
 
-  function tick() {
-    if (disposed) return
-    raf = requestAnimationFrame(tick)
-    const dt = Math.min(clock.getDelta(), 0.05)
-    if (paused) return // world frozen while the pause menu is open
-
+  /** One fixed simulation step: input → movement → authority → network. */
+  function simulate(dt: number) {
     input.poll(dt, (dx, dy) => cam.applyDrag(dx, dy))
     if (input.consumePause()) { openPause(); return }
     if (input.cameraZoom) { cam.applyZoom(input.cameraZoom); input.cameraZoom = 0 }
@@ -441,6 +451,36 @@ export function createGame(
         netJumpQueued = false
       }
     }
+  }
+
+  /**
+   * Advance the simulation by whole fixed steps for the real time elapsed.
+   * Called from rAF AND from a timer — whichever fires, the world keeps
+   * ticking. Catch-up is bounded so a stalled tab can't spiral.
+   */
+  function pump() {
+    const now = performance.now()
+    if (disposed || (paused && autoPauseOnFocusLoss)) { lastSimNow = now; simAcc = 0; return }
+    let elapsed = (now - lastSimNow) / 1000
+    lastSimNow = now
+    if (elapsed > 1) elapsed = 1
+    simAcc += elapsed
+    let steps = 0
+    while (simAcc >= SIM_STEP && steps < 24) { simAcc -= SIM_STEP; simulate(SIM_STEP); steps++ }
+    if (steps >= 24) simAcc = 0
+  }
+  // Timer backup: rAF stops when the window is hidden or occluded, timers
+  // keep running — this is what keeps a backgrounded host in sync.
+  const simTimer = setInterval(pump, 6)
+
+  function tick() {
+    if (disposed) return
+    raf = requestAnimationFrame(tick)
+    const dt = Math.min(clock.getDelta(), 0.05)
+    pump()
+    // Solo pause freezes the frame too (the blurred pause backdrop shows the
+    // last frame). Online the world keeps running behind the pause overlay.
+    if (paused && autoPauseOnFocusLoss) return
 
     const peerFocus: Array<{ x: number; z: number }> = []
     for (const p of peers.values()) peerFocus.push({ x: p.char.position.x, z: p.char.position.z })
@@ -475,6 +515,7 @@ export function createGame(
       if (disposed) return
       disposed = true
       cancelAnimationFrame(raf)
+      clearInterval(simTimer)
       window.removeEventListener('resize', onResize)
       window.removeEventListener('keydown', onKey)
       document.removeEventListener('visibilitychange', onVisibility)
