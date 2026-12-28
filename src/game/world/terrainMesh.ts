@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { DISTRICTS } from './districts'
 import { GROUND_COLORS, mixHex } from './palettes'
 import { fbm2, smoothstep } from './random'
+import { vegetationAt, type VegKind } from './baghdadVegetation'
 import type { Terrain } from './terrain'
 
 const URBAN = 0xb9aa8f
@@ -41,6 +42,23 @@ export function terrainColor(terrain: Terrain, x: number, z: number, h: number, 
       c = mixHex(c, urban, pad * (style === 'airport' ? 0.9 : 0.62))
     }
   }
+  // Real vegetation: green grass wherever OpenStreetMap maps a grass, park,
+  // garden, farmland, orchard, scrub or wetland polygon. Verge/lawn kinds get
+  // sunlit spring green, groves a deeper green, scrub/forest the darkest.
+  if (h >= 0.35) {
+    const veg = vegetationAt(x, z)
+    if (veg) {
+      const tone = veg === (1 as VegKind) ? 0x76973f
+        : veg === (2 as VegKind) ? 0x577a33
+        : 0x415f2d
+      // Mottle so a big park isn't one flat slab of colour.
+      const m = fbm2(x * 0.014 + 2, z * 0.014 - 6, seed + 23, 2)
+      c = mixHex(c, tone, 0.86)
+      c = mixHex(c, 0x8fae55, smoothstep(0.52, 0.78, m) * 0.35)
+      c = mixHex(c, 0x3b5528, smoothstep(0.46, 0.24, m) * 0.35)
+    }
+  }
+
   // Subtle brightness variation so large flats don't band.
   const v = 1 + noise * 0.1
   const r = Math.min(255, Math.max(0, Math.round(((c >> 16) & 255) * v)))
