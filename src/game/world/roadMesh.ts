@@ -19,6 +19,7 @@ import type { Terrain } from './terrain'
 export const ROAD_CHUNK = 256
 const MARK_LIFT = 0.003
 const WALL_COLOR = 0xc7bda6
+const DECK_COLOR = 0x585d66
 const DECK_SKIRT = 0.85
 const PARAPET = 0.95
 
@@ -55,10 +56,17 @@ function groundY(terrain: Terrain, x: number, z: number, lift: number): number {
   return terrain.meshHeightAt(x, z) + lift
 }
 
+/** Length of the approach ramp rising from the ground to the deck (m). */
+const RAMP = 26
+/** Clearance a bridge over another road keeps above the ground (m). */
+const OVERPASS_CLEARANCE = 5.2
+
 /**
- * Deck height of a bridge way: level with its higher abutment plus a lip, so
- * a bridge over the Tigris clears the water and a flyover clears the road
- * underneath. Shared with the physics (World.ground).
+ * Height of a bridge's mid-span deck.
+ *
+ * Over water (the Tigris channel dips below the banks) the deck just clears
+ * the banks; over land — an overpass — it has to clear the carriageway it
+ * crosses, so it sits OVERPASS_CLEARANCE above the ground.
  */
 export function bridgeDeckY(net: RoadNetwork, terrain: Terrain, ri: number): number {
   const r = net.roads[ri]
@@ -66,7 +74,50 @@ export function bridgeDeckY(net: RoadNetwork, terrain: Terrain, ri: number): num
   const b = r.start + r.count - 1
   const ha = terrain.meshHeightAt(net.x(a), net.z(a))
   const hb = terrain.meshHeightAt(net.x(b), net.z(b))
-  return Math.max(ha, hb, 0.5) + 0.6
+  const bank = Math.max(ha, hb, 0.5)
+  let low = Infinity
+  for (let i = a + 1; i < b; i++) {
+    const h = terrain.meshHeightAt(net.x(i), net.z(i))
+    if (h < low) low = h
+  }
+  const spansWater = bank - low > 1.5
+  return bank + (spansWater ? 0.7 : OVERPASS_CLEARANCE)
+}
+
+/**
+ * Deck height at a point on a bridge span: ramps up from the ground over the
+ * first/last RAMP metres so the deck meets the road on both abutments.
+ * Shared with the physics (World.ground), so feet follow the slope.
+ */
+export function bridgeHeightAt(net: RoadNetwork, terrain: Terrain, ri: number, x: number, z: number): number {
+  const r = net.roads[ri]
+  const s = r.start
+  // Nearest point on the span, and its distance to each end along the way.
+  let bestD = Infinity, bestI = s, bestT = 0
+  for (let i = s; i < s + r.count - 1; i++) {
+    const ax = net.x(i), az = net.z(i), bx = net.x(i + 1), bz = net.z(i + 1)
+    const dx = bx - ax, dz = bz - az
+    const l2 = dx * dx + dz * dz
+    let t = l2 > 0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0
+    t = t < 0 ? 0 : t > 1 ? 1 : t
+    const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t))
+    if (d < bestD) { bestD = d; bestI = i; bestT = t }
+  }
+  let before = 0
+  for (let i = s; i < bestI; i++) before += Math.hypot(net.x(i + 1) - net.x(i), net.z(i + 1) - net.z(i))
+  before += Math.hypot(net.x(bestI + 1) - net.x(bestI), net.z(bestI + 1) - net.z(bestI)) * bestT
+  let total = before
+  for (let i = bestI; i < s + r.count - 1; i++) total += Math.hypot(net.x(i + 1) - net.x(i), net.z(i + 1) - net.z(i))
+  const toEnd = Math.min(before, total - before)
+  // Short bridges (OSM splits a river crossing into several short ways) get a
+  // proportionally short ramp, otherwise they never reach their deck height.
+  const ramp = Math.min(RAMP, Math.max(2.5, total * 0.28))
+  const t = toEnd >= ramp ? 1 : toEnd / ramp
+  const ease = t * t * (3 - 2 * t)
+  const nx = net.x(bestI) + (net.x(bestI + 1) - net.x(bestI)) * bestT
+  const nz = net.z(bestI) + (net.z(bestI + 1) - net.z(bestI)) * bestT
+  const ground = terrain.meshHeightAt(nx, nz)
+  return Math.max(ground, ground + (bridgeDeckY(net, terrain, ri) - ground) * ease)
 }
 
 /** Quad strip between two centreline samples, subdivided across the width. */
@@ -108,6 +159,31 @@ function flatQuad(
   const cx = x1 + sx * s1, cz = z1 + sz * s1
   const ex = x0 + sx * s1, ez = z0 + sz * s1
   b.quad(ax, y, az, ex, y, ez, cx, y, cz, bx, y, bz, color, 1, 0, 1, 0)
+}
+
+/** Horizontal quad at per-end heights (deck, pad, dashes). */
+function deckQuad(
+  b: MeshBuilder,
+  x0: number, z0: number, y0: number,
+  x1: number, z1: number, y1: number,
+  sx: number, sz: number, s0: number, s1: number,
+  color: number,
+) {
+  const ax = x0 + sx * s0, az = z0 + sz * s0
+  const bx = x1 + sx * s0, bz = z1 + sz * s0
+  const cx = x1 + sx * s1, cz = z1 + sz * s1
+  const ex = x0 + sx * s1, ez = z0 + sz * s1
+  b.quad(ax, y0, az, ex, y0, ez, cx, y1, cz, bx, y1, bz, color, 1, 0, 1, 0)
+}
+
+/** Vertical wall between two points at per-end heights. */
+function wallQuad(
+  b: MeshBuilder,
+  x0: number, z0: number, y0b: number, y0t: number,
+  x1: number, z1: number, y1b: number, y1t: number,
+  nx: number, nz: number, color: number, shade: number,
+) {
+  b.quad(x0, y0t, z0, x0, y0b, z0, x1, y1b, z1, x1, y1t, z1, color, shade, nx, 0, nz)
 }
 
 /** Vertical wall between two points (outward normal supplied). */
@@ -369,91 +445,57 @@ function emitRun(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, l: Sampl
 }
 
 /** Bridge span: a level deck with side skirts and parapets. */
-function emitBridge(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, l: SampleLine) {
-  const { xs, zs, hw, deckY, color } = l
-  const deckColor = 0x585d66
+function emitBridge(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, net: RoadNetwork, l: SampleLine) {
+  const { xs, zs, hw, color } = l
+  const ys: number[] = []
+  for (let i = 0; i < xs.length; i++) ys.push(bridgeHeightAt(net, terrain, l.ri, xs[i], zs[i]))
   for (let i = 0; i + 1 < xs.length; i++) {
-    const ax = xs[i], az = zs[i], bx = xs[i + 1], bz = zs[i + 1]
+    const ax = xs[i], az = zs[i], ay = ys[i]
+    const bx = xs[i + 1], bz = zs[i + 1], by = ys[i + 1]
     const dx = bx - ax, dz = bz - az
     const len = Math.hypot(dx, dz)
     if (len < 1e-4) continue
     const ux = dx / len, uz = dz / len
     const sx = -uz, sz = ux // unit normal (s = +1 side)
-    // Deck surface.
-    flatQuad(b, ax, az, bx, bz, sx * hw, sz * hw, -1, 1, deckY, deckColor)
-    // Skirts (the visible side of the deck slab) and parapets. The wall
-    // winding must face outward, so the -1 side runs the span backwards and
-    // the parapet cap is always emitted from the inner edge to the outer one.
+    deckQuad(b, ax, az, ay, bx, bz, by, sx * hw, sz * hw, -1, 1, DECK_COLOR)
     for (const s of [1, -1]) {
       const ox = sx * s, oz = sz * s
       const ex = ox * hw, ez = oz * hw
       const px = ox * (hw - 0.18), pz = oz * (hw - 0.18)
-      const a0x = s > 0 ? ax : bx, a0z = s > 0 ? az : bz
-      const a1x = s > 0 ? bx : ax, a1z = s > 0 ? bz : az
-      // Deck slab side.
-      wall(b, a0x + ex, a0z + ez, a1x + ex, a1z + ez,
-        deckY - DECK_SKIRT, deckY, ox, oz, WALL_COLOR, 0.92)
-      // Parapet outer face.
-      wall(b, a0x + px, a0z + pz, a1x + px, a1z + pz,
-        deckY, deckY + PARAPET, ox, oz, WALL_COLOR, 0.96)
-      // Parapet inner face (seen from the deck).
-      wall(b, a1x + px, a1z + pz, a0x + px, a0z + pz,
-        deckY, deckY + PARAPET, -ox, -oz, WALL_COLOR, 0.86)
-      // Parapet cap: inner edge → outer edge so the normal stays up.
-      flatQuad(b, ax, az, bx, bz, sx * (hw - 0.18), sz * (hw - 0.18),
-        s > 0 ? 0.18 : -1, s > 0 ? 1 : -0.18,
-        deckY + PARAPET, WALL_COLOR)
+      // The -1 side runs the span backwards so the wall winding faces out.
+      const a0x = s > 0 ? ax : bx, a0z = s > 0 ? az : bz, a0y = s > 0 ? ay : by
+      const a1x = s > 0 ? bx : ax, a1z = s > 0 ? bz : az, a1y = s > 0 ? by : ay
+      wallQuad(b, a0x + ex, a0z + ez, a0y - DECK_SKIRT, a0y, a1x + ex, a1z + ez, a1y - DECK_SKIRT, a1y, ox, oz, WALL_COLOR, 0.92)
+      wallQuad(b, a0x + px, a0z + pz, a0y, a0y + PARAPET, a1x + px, a1z + pz, a1y, a1y + PARAPET, ox, oz, WALL_COLOR, 0.96)
+      wallQuad(b, a1x + px, a1z + pz, a1y, a1y + PARAPET, a0x + px, a0z + pz, a0y, a0y + PARAPET, -ox, -oz, WALL_COLOR, 0.86)
+      deckQuad(b, ax, az, ay + PARAPET, bx, bz, by + PARAPET, sx * (hw - 0.18), sz * (hw - 0.18),
+        s > 0 ? 0.18 : -1, s > 0 ? 1 : -0.18, WALL_COLOR)
     }
   }
-  // Lane dashes ride the deck itself.
-  emitDashed(l, dashes, terrain, deckY)
-}
-
-/** Deck dashes (flat, at the deck height). */
-function emitDashed(l: SampleLine, dashes: MeshBuilder, terrain: Terrain, y: number) {
+  // Lane dashes ride the deck profile.
   const dash = l.style.dash
-  if (!dash) return
-  const { len, period, hw: dw, color } = dash
-  // "Flat ribbon" reuses the draped ribbon with an upward lift that cancels
-  // the terrain height, so it follows the deck, not the ground below.
-  const flatY = (x: number, z: number) => y + MARK_LIFT - terrain.meshHeightAt(x, z)
-  let d = period * 0.5
-  let travelled = 0
-  const { xs, zs } = l
-  for (let i = 0; i + 1 < xs.length; i++) {
-    const ax = xs[i], az = zs[i], bx = xs[i + 1], bz = zs[i + 1]
-    const segLen = Math.hypot(bx - ax, bz - az)
-    if (segLen < 1e-4) continue
-    while (d + len <= travelled + segLen) {
-      const t0 = (d - travelled) / segLen
-      const t1 = (d + len - travelled) / segLen
-      const x0 = ax + (bx - ax) * t0, z0 = az + (bz - az) * t0
-      const x1 = ax + (bx - ax) * t1, z1 = az + (bz - az) * t1
-      const sdx = x1 - x0, sdz = z1 - z0
-      const sl = Math.hypot(sdx, sdz)
-      if (sl > 1e-4) {
-        const nx = (-sdz / sl) * dw, nz = (sdx / sl) * dw
-        const l0 = flatY(x0, z0), l1 = flatY(x1, z1)
-        const ay = terrain.meshHeightAt(x0, z0) + l0
-        const by = terrain.meshHeightAt(x1, z1) + l1
-        dashes.quad(
-          x0 + nx, ay, z0 + nz,
-          x0 - nx, ay, z0 - nz,
-          x1 - nx, by, z1 - nz,
-          x1 + nx, by, z1 + nz,
-          color, 1, 0, 1, 0,
-        )
+  if (dash) {
+    let d = dash.period * 0.5
+    let travelled = 0
+    for (let i = 0; i + 1 < xs.length; i++) {
+      const ax = xs[i], az = zs[i], ay = ys[i]
+      const bx = xs[i + 1], bz = zs[i + 1], by = ys[i + 1]
+      const segLen = Math.hypot(bx - ax, bz - az)
+      if (segLen < 1e-4) continue
+      const ux = (bx - ax) / segLen, uz = (bz - az) / segLen
+      const nx = -uz * dash.hw, nz = ux * dash.hw
+      while (d + dash.len <= travelled + segLen) {
+        const t0 = (d - travelled) / segLen
+        const t1 = (d + dash.len - travelled) / segLen
+        const x0 = ax + (bx - ax) * t0, z0 = az + (bz - az) * t0, y0 = ay + (by - ay) * t0 + MARK_LIFT
+        const x1 = ax + (bx - ax) * t1, z1 = az + (bz - az) * t1, y1 = ay + (by - ay) * t1 + MARK_LIFT
+        deckQuad(dashes, x0, z0, y0, x1, z1, y1, nx, nz, -1, 1, dash.color)
+        d += dash.period
       }
-      d += period
+      travelled += segLen
     }
-    travelled += segLen
   }
 }
-
-/**
- * Build the drawn road meshes for one streamed chunk. Returns the meshes it
- * added to `parent` (none when no road crosses the chunk).
- */
 export function buildRoadMeshesForChunk(
   parent: THREE.Object3D, terrain: Terrain, net: RoadNetwork, cx: number, cz: number,
 ): THREE.Mesh[] {
@@ -481,7 +523,7 @@ export function buildRoadMeshesForChunk(
   const junctions = findJunctions(lines)
 
   for (const l of lines) {
-    if (l.bridge) emitBridge(b, dashes, terrain, l)
+    if (l.bridge) emitBridge(b, dashes, terrain, net, l)
     else emitRun(b, dashes, terrain, l, junctions)
   }
   for (const j of junctions) drawJunction(b, terrain, j)

@@ -8,7 +8,7 @@ import { DISTRICTS, RIVER_HALF, SPAWN, tigrisX } from './districts'
 import { LANDMARKS } from './landmarks'
 import { buildAllLandmarks, type LandmarkInstance } from './landmarkBuilders'
 import { ALL_MAIN_ROADS } from './roads'
-import { bridgeDeckY, buildRoadMeshesForChunk } from './roadMesh'
+import { bridgeHeightAt, buildRoadMeshesForChunk } from './roadMesh'
 import { roadNetwork, toMapRoads } from './RoadNetwork'
 import { getTerrain, groundAt, type Terrain } from './terrain'
 import { buildTerrainChunkGeometry, terrainMaterial } from './terrainMesh'
@@ -318,16 +318,18 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
   // Bridge decks are absolute surfaces (they can be far above the ground, or
   // over the Tigris), so they are checked separately from the small ribbon
   // lift. Deck heights are cached per road.
-  const deckCache = new Map<number, number>()
+  const deckCache = new Map<string, number>()
   const bridgeDeckAt = (x: number, z: number): number => {
     const net = roadNetwork()
     if (!net) return -Infinity
     const ri = net.bridgeRoadAt(x, z)
     if (ri < 0) return -Infinity
-    let y = deckCache.get(ri)
+    const key = `${ri},${Math.round(x)},${Math.round(z)}`
+    let y = deckCache.get(key)
     if (y === undefined) {
-      y = bridgeDeckY(net, terrain, ri)
-      deckCache.set(ri, y)
+      y = bridgeHeightAt(net, terrain, ri, x, z)
+      if (deckCache.size > 20000) deckCache.clear()
+      deckCache.set(key, y)
     }
     return y
   }
