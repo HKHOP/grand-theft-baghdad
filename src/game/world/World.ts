@@ -1,0 +1,338 @@
+import * as THREE from 'three'
+import { CONFIG } from '../config'
+import type { Quality } from '../../shared/session'
+import { BRIDGES } from './bridges'
+import { buildChunkFabric, buildTreeMeshes } from './buildings'
+import { DISTRICTS, RIVER_HALF, SPAWN, tigrisX } from './districts'
+import { LANDMARKS } from './landmarks'
+import { buildAllLandmarks, type LandmarkInstance } from './landmarkBuilders'
+import { ALL_MAIN_ROADS, localStreetsForChunk, mainRoadPiecesForChunk } from './roads'
+import { buildBridgePiecesForChunk, buildRoadMeshesForChunk } from './roadMesh'
+import { getTerrain, groundAt, type Terrain } from './terrain'
+import { buildTerrainChunkGeometry, terrainMaterial } from './terrainMesh'
+import { buildWater } from './water'
+import type { BoxCollider, Road, WorldMapData } from './types'
+
+export interface World {
+  terrain: Terrain
+  colliders: BoxCollider[]
+  roads: Road[]
+  map: WorldMapData
+  /** Physics floor height (terrain clamped to wade depth). */
+  ground: (x: number, z: number) => number
+  /** Per-frame: stream chunks around the local player + peers, move the sun. */
+  update: (fx: number, fz: number, peers?: ReadonlyArray<{ x: number; z: number }>) => void
+  /** Switch view radius + fog for a quality tier. */
+  setQuality: (q: Quality) => void
+}
+
+interface Chunk {
+  cx: number
+  cz: number
+  key: string
+  group: THREE.Group
+  minX: number
+  maxX: number
+  minZ: number
+  maxZ: number
+  colliders: BoxCollider[]
+  roads: Road[]
+}
+
+const CHUNK = CONFIG.world.chunkSize
+const FOG_COLOR = 0xd2e1e9
+
+const QUALITY_VIEW: Record<Quality, { view: number; fogNear: number; fogFar: number }> = {
+  high: { view: CONFIG.world.viewRadius, fogNear: CONFIG.world.fogNear, fogFar: CONFIG.world.fogFar },
+  balanced: { view: 800, fogNear: 170, fogFar: 770 },
+  performance: { view: 540, fogNear: 130, fogFar: 510 },
+}
+
+let buildingMat: THREE.MeshStandardMaterial | null = null
+function buildingMaterial(): THREE.MeshStandardMaterial {
+  if (!buildingMat) buildingMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0 })
+  return buildingMat
+}
+
+/** Sky + sun lighting whose shadow frustum follows the player. */
+function buildSkyAndSun(scene: THREE.Scene, shadows: boolean): THREE.DirectionalLight {
+  scene.add(new THREE.HemisphereLight(0xd4e7ff, 0x9d8663, 1.05))
+  const sun = new THREE.DirectionalLight(0xffe6bd, 2.25)
+  sun.position.set(90, 160, 55)
+  sun.castShadow = shadows
+  if (shadows) {
+    sun.shadow.mapSize.set(2048, 2048)
+    const s = 90
+    sun.shadow.camera.left = -s; sun.shadow.camera.right = s
+    sun.shadow.camera.top = s; sun.shadow.camera.bottom = -s
+    sun.shadow.camera.near = 10
+    sun.shadow.camera.far = 460
+    sun.shadow.bias = -0.0005
+    sun.shadow.normalBias = 0.04
+  }
+  scene.add(sun)
+  scene.add(sun.target)
+  return sun
+}
+
+function distToRect(px: number, pz: number, minX: number, maxX: number, minZ: number, maxZ: number): number {
+  const dx = px < minX ? minX - px : px > maxX ? px - maxX : 0
+  const dz = pz < minZ ? minZ - pz : pz > maxZ ? pz - maxZ : 0
+  return Math.hypot(dx, dz)
+}
+
+const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
+
+/**
+ * Real-scale Baghdad world with chunked streaming. Everything is generated
+ * deterministically per 256 m chunk on demand: terrain, roads, bridges, city
+ * fabric, trees, colliders. Only chunks around the active players exist as
+ * meshes/colliders and are disposed as the player moves away.
+ */
+export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality?: Quality }): World {
+  const seed = CONFIG.world.seed
+  const terrain = getTerrain()
+  scene.background = new THREE.Color(0x9fc6e2)
+  scene.fog = new THREE.Fog(FOG_COLOR, CONFIG.world.fogNear, CONFIG.world.fogFar)
+
+  buildWater(scene)
+  const sun = buildSkyAndSun(scene, opts.shadows)
+
+  // Landmarks are built once (a few hundred lightweight boxes) and their
+  // groups toggle visibility with streaming; their colliders activate only
+  // when a player is close.
+  const landmarkWorld = buildAllLandmarks(scene, terrain)
+  const landmarkColliders = landmarkWorld.colliders
+  const landmarkInstances: LandmarkInstance[] = landmarkWorld.instances
+  for (const l of landmarkInstances) l.group.visible = false
+
+  const root = new THREE.Group()
+  root.name = 'streamed-world'
+  scene.add(root)
+
+  const colliders: BoxCollider[] = []
+  const roads: Road[] = []
+  const chunks = new Map<string, Chunk>()
+  const chunkLimit = Math.ceil(terrain.half / CHUNK) + 1
+
+  let viewRadius = QUALITY_VIEW[opts.quality ?? 'high'].view
+  let activeColliderRadius = CONFIG.world.colliderRadius
+  let lastFx = NaN, lastFz = NaN
+  let dirtyColliders = true
+  let dirtyRoads = true
+  let lastRoadX = NaN, lastRoadZ = NaN
+
+  const buildChunk = (cx: number, cz: number): Chunk => {
+    const key = `${cx},${cz}`
+    const minX = cx * CHUNK, maxX = minX + CHUNK
+    const minZ = cz * CHUNK, maxZ = minZ + CHUNK
+    const group = new THREE.Group()
+    group.name = `chunk-${cx}-${cz}`
+    group.matrixAutoUpdate = false
+    root.add(group)
+
+    const chunkCols: BoxCollider[] = []
+    const chunkRoads: Road[] = []
+
+    // Terrain
+    const tGeo = buildTerrainChunkGeometry(terrain, cx, cz, CHUNK)
+    const tMesh = new THREE.Mesh(tGeo, terrainMaterial())
+    tMesh.name = 'terrain'
+    tMesh.receiveShadow = true
+    tMesh.matrixAutoUpdate = false
+    group.add(tMesh)
+
+    // Roads: local grid streets + clipped pieces of the explicit network.
+    chunkRoads.push(...localStreetsForChunk(terrain, minX, maxX, minZ, maxZ))
+    chunkRoads.push(...mainRoadPiecesForChunk(minX, maxX, minZ, maxZ))
+    // Bridges slicing through this chunk.
+    chunkRoads.push(...buildBridgePiecesForChunk(group, chunkCols, BRIDGES, minX, maxX, minZ, maxZ))
+    buildRoadMeshesForChunk(group, terrain, chunkRoads)
+
+    // City fabric: buildings, tahrir ring, colliders, trees.
+    const fabric = buildChunkFabric(terrain, cx, cz, seed)
+    chunkCols.push(...fabric.colliders)
+    if (!fabric.buildings.isEmpty) {
+      const bMesh = new THREE.Mesh(fabric.buildings.build(), buildingMaterial())
+      bMesh.name = 'city-buildings'
+      bMesh.castShadow = true
+      bMesh.receiveShadow = true
+      bMesh.matrixAutoUpdate = false
+      group.add(bMesh)
+    }
+    for (const tm of buildTreeMeshes(fabric.trees)) group.add(tm)
+
+    const chunk: Chunk = { cx, cz, key, group, minX, maxX, minZ, maxZ, colliders: chunkCols, roads: chunkRoads }
+    chunks.set(key, chunk)
+    return chunk
+  }
+
+  const disposeChunk = (chunk: Chunk) => {
+    root.remove(chunk.group)
+    chunk.group.traverse((o) => {
+      if (o instanceof THREE.InstancedMesh) o.dispose()
+      else if (o instanceof THREE.Mesh) o.geometry.dispose()
+    })
+    chunks.delete(chunk.key)
+    dirtyColliders = true
+    dirtyRoads = true
+  }
+
+  const focuses: Array<{ x: number; z: number }> = []
+
+  const rebuildColliders = () => {
+    colliders.length = 0
+    const R = activeColliderRadius
+    for (const chunk of chunks.values()) {
+      let near = false
+      for (const f of focuses) {
+        if (distToRect(f.x, f.z, chunk.minX, chunk.maxX, chunk.minZ, chunk.maxZ) <= R + 2) { near = true; break }
+      }
+      if (!near) continue
+      for (const c of chunk.colliders) {
+        let keep = false
+        for (const f of focuses) {
+          if (c.maxX >= f.x - R && c.minX <= f.x + R && c.maxZ >= f.z - R && c.minZ <= f.z + R) { keep = true; break }
+        }
+        if (keep) colliders.push(c)
+      }
+    }
+    for (const c of landmarkColliders) {
+      let keep = false
+      for (const f of focuses) {
+        if (c.maxX >= f.x - R && c.minX <= f.x + R && c.maxZ >= f.z - R && c.minZ <= f.z + R) { keep = true; break }
+      }
+      if (keep) colliders.push(c)
+    }
+  }
+
+  const rebuildRoads = () => {
+    roads.length = 0
+    const R = 420
+    for (const chunk of chunks.values()) {
+      let near = false
+      for (const f of focuses) {
+        if (distToRect(f.x, f.z, chunk.minX, chunk.maxX, chunk.minZ, chunk.maxZ) <= R) { near = true; break }
+      }
+      if (near) roads.push(...chunk.roads)
+    }
+  }
+
+  const updateStreaming = (fx: number, fz: number, peers: ReadonlyArray<{ x: number; z: number }>) => {
+    focuses.length = 0
+    focuses.push({ x: fx, z: fz })
+    for (const p of peers) focuses.push({ x: p.x, z: p.z })
+    if (!Number.isFinite(lastFx) || Math.hypot(fx - lastFx, fz - lastFz) > 6) {
+      lastFx = fx; lastFz = fz
+      dirtyColliders = true
+    }
+
+    // Unload chunks outside the view radius (with hysteresis so border
+    // chunks don't thrash as the player walks along a boundary).
+    const dropR = viewRadius + CHUNK * 1.5
+    for (const chunk of [...chunks.values()]) {
+      let keep = false
+      for (const f of focuses) {
+        if (distToRect(f.x, f.z, chunk.minX, chunk.maxX, chunk.minZ, chunk.maxZ) <= dropR) { keep = true; break }
+      }
+      if (!keep) disposeChunk(chunk)
+    }
+
+    // Collect missing chunks inside the view radius, nearest first.
+    const missing: Array<{ cx: number; cz: number; d: number }> = []
+    const seen = new Set<string>()
+    for (const f of focuses) {
+      const c0x = Math.floor((f.x - viewRadius) / CHUNK), c1x = Math.floor((f.x + viewRadius) / CHUNK)
+      const c0z = Math.floor((f.z - viewRadius) / CHUNK), c1z = Math.floor((f.z + viewRadius) / CHUNK)
+      for (let cz = c0z; cz <= c1z; cz++) {
+        for (let cx = c0x; cx <= c1x; cx++) {
+          if (Math.abs(cx) > chunkLimit || Math.abs(cz) > chunkLimit) continue
+          const key = `${cx},${cz}`
+          if (chunks.has(key) || seen.has(key)) continue
+          const d = distToRect(f.x, f.z, cx * CHUNK, cx * CHUNK + CHUNK, cz * CHUNK, cz * CHUNK + CHUNK)
+          if (d > viewRadius) continue
+          seen.add(key)
+          missing.push({ cx, cz, d })
+        }
+      }
+    }
+    if (missing.length) {
+      missing.sort((a, b) => a.d - b.d)
+      const t0 = now()
+      let built = 0
+      for (const m of missing) {
+        buildChunk(m.cx, m.cz)
+        built++
+        dirtyColliders = true
+        dirtyRoads = true
+        // Budget per frame: at least one chunk, a second only when quick.
+        if (built >= 2 || now() - t0 > 6) break
+      }
+    }
+
+    // Landmarks: show when any focus is close enough to see them through fog.
+    for (const l of landmarkInstances) {
+      let vis = false
+      for (const f of focuses) {
+        if (Math.hypot(f.x - l.def.x, f.z - l.def.z) <= viewRadius + l.def.reserve + 260) { vis = true; break }
+      }
+      l.group.visible = vis
+    }
+
+    if (dirtyColliders) { rebuildColliders(); dirtyColliders = false }
+    if (dirtyRoads || !Number.isFinite(lastRoadX) || Math.hypot(fx - lastRoadX, fz - lastRoadZ) > 40) {
+      lastRoadX = fx; lastRoadZ = fz
+      rebuildRoads()
+      dirtyRoads = false
+    }
+  }
+
+  // Pre-build the spawn neighbourhood synchronously so the first frame is full.
+  const scx = Math.floor(SPAWN.x / CHUNK), scz = Math.floor(SPAWN.z / CHUNK)
+  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) buildChunk(scx + dx, scz + dz)
+
+  const ground = (x: number, z: number) => groundAt(terrain, x, z)
+  const qcfg = QUALITY_VIEW[opts.quality ?? 'high']
+  scene.fog = new THREE.Fog(FOG_COLOR, qcfg.fogNear, qcfg.fogFar)
+
+  const map: WorldMapData = {
+    colliders,
+    roads,
+    mainRoads: ALL_MAIN_ROADS,
+    districts: DISTRICTS,
+    landmarks: LANDMARKS.map((l) => ({ name: l.name, x: l.x, z: l.z, district: l.district, label: l.label, reserve: l.reserve })),
+    spawn: SPAWN,
+    half: terrain.half,
+    raster: null,
+    rasterHalf: terrain.half,
+    tigrisX,
+    riverHalf: RIVER_HALF,
+    terrain,
+  }
+
+  updateStreaming(SPAWN.x, SPAWN.z, [])
+
+  return {
+    terrain,
+    colliders,
+    roads,
+    map,
+    ground,
+    update(fx: number, fz: number, peers: ReadonlyArray<{ x: number; z: number }> = []) {
+      // Snap the sun shadow target to 2 m steps so texels don't shimmer.
+      const tx = Math.round(fx / 2) * 2
+      const tz = Math.round(fz / 2) * 2
+      sun.target.position.set(tx, 0, tz)
+      sun.position.set(tx + 90, 160, tz + 55)
+      sun.target.updateMatrixWorld()
+      updateStreaming(fx, fz, peers)
+    },
+    setQuality(q: Quality) {
+      const cfg = QUALITY_VIEW[q]
+      viewRadius = cfg.view
+      scene.fog = new THREE.Fog(FOG_COLOR, cfg.fogNear, cfg.fogFar)
+      dirtyColliders = true
+      lastFx = NaN
+    },
+  }
+}
