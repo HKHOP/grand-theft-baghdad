@@ -20,6 +20,7 @@ export const ROAD_CHUNK = 256
 const MARK_LIFT = 0.003
 const WALL_COLOR = 0xc7bda6
 const DECK_COLOR = 0x585d66
+const SOFFIT_COLOR = 0x4a4e55
 const DECK_SKIRT = 0.85
 const PARAPET = 0.95
 
@@ -458,6 +459,16 @@ function emitBridge(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, net: 
     const ux = dx / len, uz = dz / len
     const sx = -uz, sz = ux // unit normal (s = +1 side)
     deckQuad(b, ax, az, ay, bx, bz, by, sx * hw, sz * hw, -1, 1, DECK_COLOR)
+    // Underside of the slab — the deck is a solid box, so walking under a
+    // bridge you see its soffit, not the sky through a hole.
+    const uy0 = ay - DECK_SKIRT, uy1 = by - DECK_SKIRT
+    b.quad(
+      ax + sx * hw, uy0, az + sz * hw,
+      bx + sx * hw, uy1, bz + sz * hw,
+      bx - sx * hw, uy1, bz - sz * hw,
+      ax - sx * hw, uy0, az - sz * hw,
+      SOFFIT_COLOR, 1, 0, -1, 0,
+    )
     for (const s of [1, -1]) {
       const ox = sx * s, oz = sz * s
       const ex = ox * hw, ez = oz * hw
@@ -468,8 +479,10 @@ function emitBridge(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, net: 
       wallQuad(b, a0x + ex, a0z + ez, a0y - DECK_SKIRT, a0y, a1x + ex, a1z + ez, a1y - DECK_SKIRT, a1y, ox, oz, WALL_COLOR, 0.92)
       wallQuad(b, a0x + px, a0z + pz, a0y, a0y + PARAPET, a1x + px, a1z + pz, a1y, a1y + PARAPET, ox, oz, WALL_COLOR, 0.96)
       wallQuad(b, a1x + px, a1z + pz, a1y, a1y + PARAPET, a0x + px, a0z + pz, a0y, a0y + PARAPET, -ox, -oz, WALL_COLOR, 0.86)
-      deckQuad(b, ax, az, ay + PARAPET, bx, bz, by + PARAPET, sx * (hw - 0.18), sz * (hw - 0.18),
-        s > 0 ? 0.18 : -1, s > 0 ? 1 : -0.18, WALL_COLOR)
+      // Parapet cap: a thin strip across the wall top (absolute offsets, in
+      // metres — the old scaled offsets stretched it across the whole deck).
+      deckQuad(b, ax, az, ay + PARAPET, bx, bz, by + PARAPET, sx, sz,
+        s > 0 ? hw - 0.18 : -hw, s > 0 ? hw : -(hw - 0.18), WALL_COLOR)
     }
   }
   // Lane dashes ride the deck profile.

@@ -21,7 +21,7 @@ export interface World {
   roads: Road[]
   map: WorldMapData
   /** Physics floor height (terrain clamped to wade depth). */
-  ground: (x: number, z: number) => number
+  ground: (x: number, z: number, refY?: number) => number
   /** What a foot lands on at (x,z): asphalt or desert sand. */
   surfaceAt: (x: number, z: number) => 'road' | 'sand'
   /** Per-frame: stream chunks around the local player + peers, move the sun. */
@@ -334,8 +334,14 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
     return y
   }
 
-  const ground = (x: number, z: number) =>
-    Math.max(groundAt(terrain, x, z) + roadLiftAt(x, z), bridgeDeckAt(x, z))
+  // A bridge deck is only floor for a body that is ON it. A player walking
+  // under a bridge (refY far below the deck) keeps the ground, so they pass
+  // underneath instead of being launched up the ramp.
+  const ground = (x: number, z: number, refY = Infinity) => {
+    const base = groundAt(terrain, x, z) + roadLiftAt(x, z)
+    const deck = bridgeDeckAt(x, z)
+    return deck > base && refY >= deck - 0.6 ? deck : base
+  }
   const surfaceAt = (x: number, z: number): 'road' | 'sand' => (roadLiftAt(x, z) > 0 ? 'road' : 'sand')
   const qcfg = QUALITY_VIEW[opts.quality ?? 'high']
   scene.fog = new THREE.Fog(FOG_COLOR, qcfg.fogNear, qcfg.fogFar)

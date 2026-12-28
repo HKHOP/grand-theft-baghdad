@@ -145,7 +145,7 @@ export class Character {
     shirtColor: number,
     private colliders: BoxCollider[],
     /** Walkable terrain height (world Y) at (x,z); flat 0 by default (test course). */
-    private ground: (x: number, z: number) => number = () => 0,
+    private ground: (x: number, z: number, refY?: number) => number = () => 0,
   ) {
     this.name = name
     this.rig = buildCharacter(shirtColor)
@@ -187,7 +187,7 @@ export class Character {
   }
 
   spawn(x: number, z: number, yaw: number) {
-    this.group.position.set(x, this.ground(x, z), z)
+    this.group.position.set(x, this.ground(x, z, -Infinity), z)
     this.yaw = yaw
     this.prevYawAnim = yaw
     this.velocity.set(0, 0, 0)
@@ -222,7 +222,7 @@ export class Character {
   private supportInfoAt(x: number, z: number, refY: number) {
     // Terrain is the base floor; the world bounds still act as the edge of
     // the walkable sheet for foothold margins.
-    let support = this.ground(x, z)
+    let support = this.ground(x, z, refY)
     let cx = x, cz = z
     let margin = Math.min(V - Math.abs(x), V - Math.abs(z))
     let rect = { minX: -V, maxX: V, minZ: -V, maxZ: V }
