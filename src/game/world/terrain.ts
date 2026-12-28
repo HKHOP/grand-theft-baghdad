@@ -1,6 +1,6 @@
 import { CONFIG } from '../config'
 import { DISTRICTS, LAND_LEVEL, RIVER_HALF, tigrisX } from './districts'
-import { BRIDGES } from './bridges'
+import { ELEV_REF_M, elevationAt } from './baghdadElevation'
 import { borderDistance, insideBaghdad } from './baghdad'
 import { fbm2, lerp, smoothstep } from './random'
 
@@ -42,41 +42,15 @@ export class Terrain {
     }
 
     const seed = this.seed
-    // Gentle floodplain undulation.
-    let h = LAND_LEVEL
-      + (fbm2(x * 0.0008 + 3.1, z * 0.0008 - 2.3, seed, 3) - 0.5) * 1.7
-      + (fbm2(x * 0.004 - 8, z * 0.004 + 4.4, seed + 17, 2) - 0.5) * 0.45
+    // REAL elevation: SRTM ground heights of Baghdad (see baghdadElevation.ts),
+    // re-based so that the median ground sits at LAND_LEVEL above the water
+    // plane. Every hill, levee and dip on the map is the real one.
+    let h = (elevationAt(x, z) - ELEV_REF_M) + LAND_LEVEL
+    // Sub-DEM micro-relief (the grid is ~140 m, the terrain mesh 8 m), kept
+    // tiny so it reads as ground texture and never as invented hills.
+    h += (fbm2(x * 0.004 - 8, z * 0.004 + 4.4, seed + 17, 2) - 0.5) * 0.3
 
-    // Baghdad Airport sits on a slightly higher western plateau.
-    for (const d of DISTRICTS) {
-      if (d.style !== 'airport') continue
-      const dist = Math.hypot(x - d.x, z - d.z)
-      if (dist < d.radius + 900) h += smoothstep(d.radius + 900, d.radius - 400, dist) * 0.7
-    }
-
-    // Flatten urban pads under each district (soft rural edge).
-    for (const d of DISTRICTS) {
-      const dx = x - d.x, dz = z - d.z
-      if (Math.abs(dx) > d.radius + 280 || Math.abs(dz) > d.radius + 280) continue
-      const dist = Math.hypot(dx, dz)
-      if (dist > d.radius + 280) continue
-      const m = smoothstep(d.radius + 280, d.radius - 160, dist)
-      h = lerp(h, d.elevation, m)
-    }
-
-    // Flatten landing pads at both ends of every bridge so the deck is flush.
-    for (const b of BRIDGES) {
-      for (const bx of [b.westX, b.eastX]) {
-        const dx = x - bx, dz = z - b.z
-        if (Math.abs(dx) > b.pad + 160 || Math.abs(dz) > b.pad + 160) continue
-        const dist = Math.hypot(dx, dz)
-        if (dist > b.pad + 160) continue
-        const m = smoothstep(b.pad + 160, b.pad - 10, dist)
-        h = lerp(h, b.elevation, m)
-      }
-    }
-
-    // Tigris channel carved last so it always cuts cleanly through pads.
+    // Tigris channel carved last so it always cuts cleanly through everything.
     const dz = Math.abs(x - tigrisX(z))
     if (dz < RIVER_HALF + 75) {
       const river = smoothstep(RIVER_HALF + 75, RIVER_HALF - 35, dz)
