@@ -381,20 +381,27 @@ function emitBridge(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, l: Sa
     const sx = -uz, sz = ux // unit normal (s = +1 side)
     // Deck surface.
     flatQuad(b, ax, az, bx, bz, sx * hw, sz * hw, -1, 1, deckY, deckColor)
-    // Skirts (the visible side of the deck slab) and parapets.
+    // Skirts (the visible side of the deck slab) and parapets. The wall
+    // winding must face outward, so the -1 side runs the span backwards and
+    // the parapet cap is always emitted from the inner edge to the outer one.
     for (const s of [1, -1]) {
       const ox = sx * s, oz = sz * s
       const ex = ox * hw, ez = oz * hw
-      wall(b, ax + ex, az + ez, bx + ex, bz + ez,
-        deckY - DECK_SKIRT, deckY, s > 0 ? ox : -ox, s > 0 ? oz : -oz, WALL_COLOR, 0.92)
       const px = ox * (hw - 0.18), pz = oz * (hw - 0.18)
-      wall(b, ax + px, az + pz, bx + px, bz + pz,
-        deckY, deckY + PARAPET, s > 0 ? ox : -ox, s > 0 ? oz : -oz, WALL_COLOR, 0.96)
-      // Inner face (visible from the deck) — the opposite winding.
-      wall(b, bx + px, bz + pz, ax + px, az + pz,
-        deckY, deckY + PARAPET, s > 0 ? -ox : ox, s > 0 ? -oz : oz, WALL_COLOR, 0.86)
-      // Parapet cap.
-      flatQuad(b, ax, az, bx, bz, sx * (hw - 0.18), sz * (hw - 0.18), s > 0 ? 1 : -0.18, s > 0 ? 0.18 : -1,
+      const a0x = s > 0 ? ax : bx, a0z = s > 0 ? az : bz
+      const a1x = s > 0 ? bx : ax, a1z = s > 0 ? bz : az
+      // Deck slab side.
+      wall(b, a0x + ex, a0z + ez, a1x + ex, a1z + ez,
+        deckY - DECK_SKIRT, deckY, ox, oz, WALL_COLOR, 0.92)
+      // Parapet outer face.
+      wall(b, a0x + px, a0z + pz, a1x + px, a1z + pz,
+        deckY, deckY + PARAPET, ox, oz, WALL_COLOR, 0.96)
+      // Parapet inner face (seen from the deck).
+      wall(b, a1x + px, a1z + pz, a0x + px, a0z + pz,
+        deckY, deckY + PARAPET, -ox, -oz, WALL_COLOR, 0.86)
+      // Parapet cap: inner edge → outer edge so the normal stays up.
+      flatQuad(b, ax, az, bx, bz, sx * (hw - 0.18), sz * (hw - 0.18),
+        s > 0 ? 0.18 : -1, s > 0 ? 1 : -0.18,
         deckY + PARAPET, WALL_COLOR)
     }
   }
