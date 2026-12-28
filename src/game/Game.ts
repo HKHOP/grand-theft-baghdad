@@ -9,6 +9,7 @@ import { Character } from './character/Character'
 import { Multiplayer } from './multiplayer/Multiplayer'
 import { colorForId, makeRoomCode, type RemoteInput } from './multiplayer/protocol'
 import { Hud, type HudPeerBlip } from './hud/Hud'
+import { createSfx } from './audio/Sfx'
 import { PauseMenu, type PauseFrame } from './hud/PauseMenu'
 import { zoneNameAt } from './world/zones'
 import type { GameHandle, GameSessionOptions, Quality } from '../shared/session'
@@ -92,6 +93,15 @@ export function createGame(
   local.spawn(map.spawn.x, map.spawn.z, map.spawn.yaw)
   scene.add(local.group)
 
+  // --- Audio: city ambience bed + spatial footsteps ---------------------
+  // The context can only start from a user gesture, and entering the game
+  // *is* the gesture (Play / Host / Join click).
+  const sfx = createSfx()
+  sfx.start()
+  local.onFootstep = (speed) =>
+    sfx.footstep(world.surfaceAt(local.position.x, local.position.z), speed,
+      local.position.x, local.position.y, local.position.z)
+
   const peers = new Map<string, PeerState>() // host: simulated here · client: remote puppets
   let spawnIndex = 0
   const nextSpawn = () => {
@@ -104,6 +114,10 @@ export function createGame(
     const s = nextSpawn()
     char.spawn(s.x, s.z, map.spawn.yaw)
     scene.add(char.group)
+    // Other players' steps are spatial too: you hear where they are.
+    char.onFootstep = (speed) =>
+      sfx.footstep(world.surfaceAt(char.position.x, char.position.z), speed,
+        char.position.x, char.position.y, char.position.z)
     peers.set(id, {
       char, name: name || 'Player',
       input: { moveX: 0, moveZ: 0, camYaw: map.spawn.yaw, camPitch: CONFIG.camera.pitch, run: false, jump: false, jumpHeld: false },
@@ -218,11 +232,13 @@ export function createGame(
     touch?.setEnabled(false)
     input.setEnabled(false)
     input.exitLock()
+    sfx.setPaused(true)
   }
 
   function closePause() {
     if (!paused) return
     paused = false
+    sfx.setPaused(false)
     pauseMenu?.close()
     container.classList.remove('is-paused')
     hud.setPaused(false)
@@ -320,6 +336,7 @@ export function createGame(
   let inputTimer = 0
   const clock = new THREE.Clock()
   const wish = new THREE.Vector3()
+  const audDir = new THREE.Vector3()
   const blipBuf: HudPeerBlip[] = []
 
   const onResize = () => {
@@ -425,6 +442,13 @@ export function createGame(
     world.update(local.position.x, local.position.z, peerFocus)
     cam.update(camera, local.position, dt, snapCam)
     snapCam = false
+    // Ear = camera: footsteps are panned from wherever the view is looking.
+    camera.getWorldDirection(audDir)
+    sfx.setListener(
+      camera.position.x, camera.position.y, camera.position.z,
+      audDir.x, audDir.y, audDir.z,
+      camera.up.x, camera.up.y, camera.up.z,
+    )
 
     blipBuf.length = 0
     for (const [id, p] of peers) {
@@ -461,6 +485,8 @@ export function createGame(
       touch?.dispose()
       hud.dispose()
       mp?.destroy()
+      local.onFootstep = null
+      sfx.dispose()
       local.dispose(scene)
       peers.forEach((p) => p.char.dispose(scene))
       scene.traverse((o) => {

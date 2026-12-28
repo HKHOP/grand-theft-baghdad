@@ -282,12 +282,17 @@ function bridgeRoads(): Road[] {
 }
 
 /**
- * Grand plaza circuit around Tahrir Square (building data, drawn in-world and
- * on maps like any other arterial). An ellipse fits between the plaza's
- * framing building rows and the Freedom Monument reserve.
+ * Tahrir Square is a roundabout: the ring road circles the plaza island, and
+ * every arterial ends on the ring instead of driving across the middle.
+ * Without that, seven 16–24 m arterials + both bridge approaches all converge
+ * on the same point and 87% of the square turns into asphalt.
  */
+const PLAZA_RING = { cx: 0, cz: 38, rx: 80, rz: 96, width: 16 } as const
+
+/** Grand plaza circuit around Tahrir Square (building data, drawn in-world and
+ *  on maps like any other arterial). */
 function tahrirPlazaRing(): Road {
-  const cx = 0, cz = 38, rx = 80, rz = 96
+  const { cx, cz, rx, rz, width } = PLAZA_RING
   const n = 36
   const points: Array<[number, number]> = []
   for (let i = 0; i <= n; i++) {
@@ -297,14 +302,85 @@ function tahrirPlazaRing(): Road {
       Math.round((cz + Math.sin(a) * rz) * 10) / 10,
     ])
   }
-  return { name: 'Tahrir Plaza Ring', kind: 'arterial', width: 16, district: 'tahrir', points }
+  return { name: 'Tahrir Plaza Ring', kind: 'arterial', width, district: 'tahrir', points }
+}
+
+const PLAZA_IN_RX = PLAZA_RING.rx - PLAZA_RING.width / 2
+const PLAZA_IN_RZ = PLAZA_RING.rz - PLAZA_RING.width / 2
+
+/** Inside the plaza island enclosed by the ring road. */
+function inPlazaIsland(x: number, z: number): boolean {
+  const dx = (x - PLAZA_RING.cx) / PLAZA_IN_RX
+  const dz = (z - PLAZA_RING.cz) / PLAZA_IN_RZ
+  return dx * dx + dz * dz < 1
+}
+
+/**
+ * Split a polyline into the runs that stay outside the plaza island, cutting
+ * each crossing exactly on the island edge so the radial meets the ring road.
+ */
+function clipToPlazaExterior(points: ReadonlyArray<readonly [number, number]>): Array<Array<[number, number]>> {
+  const runs: Array<Array<[number, number]>> = []
+  let cur: Array<[number, number]> = []
+  const boundary = (ax: number, az: number, bx: number, bz: number) => {
+    // bisect the segment for the point where it leaves / enters the island
+    let lo = 0, hi = 1
+    for (let i = 0; i < 10; i++) {
+      const mid = (lo + hi) / 2
+      const mx = ax + (bx - ax) * mid, mz = az + (bz - az) * mid
+      if (inPlazaIsland(mx, mz)) lo = mid; else hi = mid
+    }
+    const t = hi
+    return [Math.round(ax + (bx - ax) * t), Math.round(az + (bz - az) * t)] as [number, number]
+  }
+  const flush = () => {
+    if (cur.length > 1) {
+      let len = 0
+      for (let i = 1; i < cur.length; i++) len += Math.hypot(cur[i][0] - cur[i - 1][0], cur[i][1] - cur[i - 1][1])
+      if (len > 16) runs.push(cur)
+    }
+    cur = []
+  }
+
+  for (let i = 0; i + 1 < points.length; i++) {
+    const [ax, az] = points[i]
+    const [bx, bz] = points[i + 1]
+    const len = Math.hypot(bx - ax, bz - az)
+    const steps = Math.max(1, Math.ceil(len / 4))
+    for (let k = 0; k < steps; k++) {
+      const x0 = ax + ((bx - ax) * k) / steps, z0 = az + ((bz - az) * k) / steps
+      const x1 = ax + ((bx - ax) * (k + 1)) / steps, z1 = az + ((bz - az) * (k + 1)) / steps
+      const in0 = inPlazaIsland(x0, z0), in1 = inPlazaIsland(x1, z1)
+      if (!in0 && !in1) {
+        if (cur.length === 0) cur.push([Math.round(x0), Math.round(z0)])
+        cur.push([Math.round(x1), Math.round(z1)])
+      } else if (!in0 && in1) {
+        // leaving the plaza: run ends at the island edge
+        cur.push(boundary(x0, z0, x1, z1))
+        flush()
+      } else if (in0 && !in1) {
+        // entering the plaza: run starts on the island edge
+        flush()
+        cur.push(boundary(x1, z1, x0, z0))
+        cur.push([Math.round(x1), Math.round(z1)])
+      }
+    }
+  }
+  flush()
+  return runs
+}
+
+/** Roads that must stop at the plaza ring instead of crossing the square. */
+function plazaTrimmed(r: Road): Road[] {
+  if (r.kind === 'bridge') return [r]
+  return clipToPlazaExterior(r.points).map((points) => ({ ...r, points }))
 }
 
 /** Every explicit highway / arterial / bridge / runway (whole-city network). */
 export const ALL_MAIN_ROADS: Road[] = [
-  ...MAIN_ROADS.map((r) => ({ ...r, points: r.points.map(([x, z]) => [x, z] as [number, number]) })),
+  ...MAIN_ROADS.flatMap((r) => plazaTrimmed({ ...r, points: r.points.map(([x, z]) => [x, z] as [number, number]) })),
   tahrirPlazaRing(),
-  ...buildBridgeApproaches(),
+  ...buildBridgeApproaches().flatMap(plazaTrimmed),
   ...bridgeRoads(),
 ]
 

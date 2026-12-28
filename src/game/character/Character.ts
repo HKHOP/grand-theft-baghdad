@@ -83,9 +83,13 @@ export class Character {
   speed = 0
   name: string
 
+  /** Fired when a foot plants (one call per step) — used for footstep audio. */
+  onFootstep: ((speed: number) => void) | null = null
+
   // --- dynamic animation state ---
   private time = 0
   private phase = 0
+  private lastStepIndex = 0
   private prevSpeed = 0
   private accelSmooth = 0
   private prevYawAnim = 0
@@ -800,6 +804,14 @@ export class Character {
     } else if (!grounded) this.phase += dt * 2.2
     const pL = wrap01(this.phase / TAU)
     const pR = wrap01(pL + 0.5)
+    // Foot plants land every half cycle (left at 0, right at π): the step
+    // index flips exactly when a shoe touches down. Only while actually
+    // moving on the ground, so stopping or jumping goes silent at once.
+    const stepIndex = Math.floor(this.phase / Math.PI)
+    if (stepIndex !== this.lastStepIndex) {
+      this.lastStepIndex = stepIndex
+      if (grounded && this.speed > 0.35) this.onFootstep?.(this.speed)
+    }
     // A planted foot sweeps this far backward relative to the body during
     // its stance (speed x stance seconds). Shorter on steep treads.
     const sweep = (this.speed * st) / Math.max(cadenceHz, 0.05)

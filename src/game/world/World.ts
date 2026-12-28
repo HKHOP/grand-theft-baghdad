@@ -21,6 +21,8 @@ export interface World {
   map: WorldMapData
   /** Physics floor height (terrain clamped to wade depth). */
   ground: (x: number, z: number) => number
+  /** What a foot lands on at (x,z): asphalt or desert sand. */
+  surfaceAt: (x: number, z: number) => 'road' | 'sand'
   /** Per-frame: stream chunks around the local player + peers, move the sun. */
   update: (fx: number, fz: number, peers?: ReadonlyArray<{ x: number; z: number }>) => void
   /** Switch view radius + fog for a quality tier. */
@@ -102,10 +104,15 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
   // so the flat clear colour stays only as a fallback behind it.
   const sky: Sky = buildSky(scene, sun.position.clone().sub(sun.target.position), opts.quality ?? 'high')
 
+  // Map overhaul switch: with stripMap the world is bare terrain (no roads,
+  // blocks, landmarks or bridges) so it loads instantly while the new map
+  // generator is being written.
+  const strip = CONFIG.world.stripMap
+
   // Landmarks are built once (a few hundred lightweight boxes) and their
   // groups toggle visibility with streaming; their colliders activate only
   // when a player is close.
-  const landmarkWorld = buildAllLandmarks(scene, terrain)
+  const landmarkWorld = strip ? { instances: [] as LandmarkInstance[], colliders: [] as BoxCollider[] } : buildAllLandmarks(scene, terrain)
   const landmarkColliders = landmarkWorld.colliders
   const landmarkInstances: LandmarkInstance[] = landmarkWorld.instances
   for (const l of landmarkInstances) l.group.visible = false
@@ -146,25 +153,27 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
     tMesh.matrixAutoUpdate = false
     group.add(tMesh)
 
-    // Roads: local grid streets + clipped pieces of the explicit network.
-    chunkRoads.push(...localStreetsForChunk(terrain, minX, maxX, minZ, maxZ))
-    chunkRoads.push(...mainRoadPiecesForChunk(minX, maxX, minZ, maxZ))
-    // Bridges slicing through this chunk.
-    chunkRoads.push(...buildBridgePiecesForChunk(group, chunkCols, BRIDGES, minX, maxX, minZ, maxZ))
-    buildRoadMeshesForChunk(group, terrain, chunkRoads)
+    if (!strip) {
+      // Roads: local grid streets + clipped pieces of the explicit network.
+      chunkRoads.push(...localStreetsForChunk(terrain, minX, maxX, minZ, maxZ))
+      chunkRoads.push(...mainRoadPiecesForChunk(minX, maxX, minZ, maxZ))
+      // Bridges slicing through this chunk.
+      chunkRoads.push(...buildBridgePiecesForChunk(group, chunkCols, BRIDGES, minX, maxX, minZ, maxZ))
+      buildRoadMeshesForChunk(group, terrain, chunkRoads)
 
-    // City fabric: buildings, tahrir ring, colliders, trees.
-    const fabric = buildChunkFabric(terrain, cx, cz, seed)
-    chunkCols.push(...fabric.colliders)
-    if (!fabric.buildings.isEmpty) {
-      const bMesh = new THREE.Mesh(fabric.buildings.build(), buildingMaterial())
-      bMesh.name = 'city-buildings'
-      bMesh.castShadow = true
-      bMesh.receiveShadow = true
-      bMesh.matrixAutoUpdate = false
-      group.add(bMesh)
+      // City fabric: buildings, tahrir ring, colliders, trees.
+      const fabric = buildChunkFabric(terrain, cx, cz, seed)
+      chunkCols.push(...fabric.colliders)
+      if (!fabric.buildings.isEmpty) {
+        const bMesh = new THREE.Mesh(fabric.buildings.build(), buildingMaterial())
+        bMesh.name = 'city-buildings'
+        bMesh.castShadow = true
+        bMesh.receiveShadow = true
+        bMesh.matrixAutoUpdate = false
+        group.add(bMesh)
+      }
+      for (const tm of buildTreeMeshes(fabric.trees)) group.add(tm)
     }
-    for (const tm of buildTreeMeshes(fabric.trees)) group.add(tm)
 
     const chunk: Chunk = { cx, cz, key, group, minX, maxX, minZ, maxZ, colliders: chunkCols, roads: chunkRoads }
     chunks.set(key, chunk)
@@ -327,15 +336,16 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
   }
 
   const ground = (x: number, z: number) => groundAt(terrain, x, z) + roadLiftAt(x, z)
+  const surfaceAt = (x: number, z: number): 'road' | 'sand' => (roadLiftAt(x, z) > 0 ? 'road' : 'sand')
   const qcfg = QUALITY_VIEW[opts.quality ?? 'high']
   scene.fog = new THREE.Fog(FOG_COLOR, qcfg.fogNear, qcfg.fogFar)
 
   const map: WorldMapData = {
     colliders,
     roads,
-    mainRoads: ALL_MAIN_ROADS,
+    mainRoads: strip ? [] : ALL_MAIN_ROADS,
     districts: DISTRICTS,
-    landmarks: LANDMARKS.map((l) => ({ name: l.name, x: l.x, z: l.z, district: l.district, label: l.label, reserve: l.reserve })),
+    landmarks: strip ? [] : LANDMARKS.map((l) => ({ name: l.name, x: l.x, z: l.z, district: l.district, label: l.label, reserve: l.reserve })),
     spawn: SPAWN,
     half: terrain.half,
     raster: null,
@@ -353,6 +363,7 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
     roads,
     map,
     ground,
+    surfaceAt,
     update(fx: number, fz: number, peers: ReadonlyArray<{ x: number; z: number }> = []) {
       sky.update(fx, fz, now() / 1000)
       // Snap the sun shadow target to 2 m steps so texels don't shimmer.

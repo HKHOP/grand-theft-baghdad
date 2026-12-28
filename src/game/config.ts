@@ -15,6 +15,11 @@ export const CONFIG = {
     fogNear: 260,
     fogFar: 1120,
     sunElevation: 0.9,
+    // MAP OVERHAUL IN PROGRESS. The generated city (road ribbons, city blocks,
+    // landmarks, bridges, trees) is stripped so the world loads instantly and
+    // is just bare terrain you can walk on. Flip to false once the new map
+    // generator lands.
+    stripMap: true,
   },
   // Sky + volumetric clouds. Iraq is desert: a hard blue zenith, a dusty pale
   // horizon, and mostly EMPTY sky — long clear stretches, a few small flat-
