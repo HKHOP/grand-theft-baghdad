@@ -24,7 +24,7 @@
 .hud {
   --font-display: "Arial Black", "Open Sans", "Segoe UI", "Helvetica Neue", Impact, sans-serif;
   --font-num: Impact, "Open Sans Condensed", "Arial Narrow", "Avenir Next Condensed", "Helvetica Neue", sans-serif;
-  --font-script: "Segoe Script", "Snell Roundhand", "Z003", "Bradley Hand", "Brush Script MT", cursive;
+  --font-script: "Segoe Script", "Snell Roundhand", "Z003", "Bradley Hand", "Amiri", "Noto Naskh Arabic", "Noto Sans Arabic", "DejaVu Sans", cursive;
   --panel: rgba(8, 10, 14, 0.58);
   --amber: #ffc46b;
   --blue: #6cc4ff;

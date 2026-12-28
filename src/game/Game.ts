@@ -6,6 +6,7 @@ import { TouchControls } from './input/TouchControls'
 import { ThirdPersonCamera, cameraRelativeWish } from './camera/ThirdPersonCamera'
 import { buildWorld } from './world/World'
 import { loadRoadNetwork } from './world/RoadNetwork'
+import { loadPlaceIndex } from './world/PlaceIndex'
 import { Character } from './character/Character'
 import { Multiplayer } from './multiplayer/Multiplayer'
 import { colorForId, makeRoomCode, type RemoteInput } from './multiplayer/protocol'
@@ -34,7 +35,7 @@ interface PeerState {
  */
 /** Fetch + parse the OSM road network before the world is built. */
 export async function preloadWorld(): Promise<void> {
-  await loadRoadNetwork()
+  await Promise.all([loadRoadNetwork(), loadPlaceIndex()])
 }
 
 export function createGame(
@@ -95,7 +96,9 @@ export function createGame(
     ], 6500)
 
   // --- Player + peers ---------------------------------------------------
-  const local = new Character(options.playerName, 0x2e7d6b, colliders, ground)
+  // Water body for swimming: the Tigris surface + the depth over its bed.
+  const water = { level: world.waterLevel, depth: world.waterDepthAt }
+  const local = new Character(options.playerName, 0x2e7d6b, colliders, ground, water)
   local.spawn(map.spawn.x, map.spawn.z, map.spawn.yaw)
   scene.add(local.group)
 
@@ -116,7 +119,7 @@ export function createGame(
     return { x: map.spawn.x + Math.sin(a) * 2.2, z: map.spawn.z + Math.cos(a) * 2.2 }
   }
   const addPeerChar = (id: string, name: string) => {
-    const char = new Character(name || 'Player', colorForId(id), colliders, ground)
+    const char = new Character(name || 'Player', colorForId(id), colliders, ground, water)
     const s = nextSpawn()
     char.spawn(s.x, s.z, map.spawn.yaw)
     scene.add(char.group)

@@ -72,6 +72,9 @@ export class RoadNetwork {
   readonly roads: RoadRecord[] = []
   private px: Int16Array
   private pz: Int16Array
+  /** OSM `name` tag per road — index into `nameTable`, 0 = unnamed. */
+  private roadNames: Uint16Array
+  readonly nameTable: string[] = ['']
   private chunkIndex: Map<number, number[]> = new Map()
   private cellIndex: Map<number, number[]> = new Map()
   private liftCache: Map<number, number> = new Map()
@@ -98,6 +101,17 @@ export class RoadNetwork {
     for (let i = 0; i < nPts; i++) {
       this.px[i] = head.getInt16(o + i * 4, true)
       this.pz[i] = head.getInt16(o + i * 4 + 2, true)
+    }
+    // Optional name section appended by the generator: 'GTBN', one uint16
+    // name index per road, then the UTF-8 name table.
+    let no = o + nPts * 4
+    this.roadNames = new Uint16Array(n)
+    if (no + 8 <= buf.byteLength && head.getUint32(no, true) === 0x4e425447) {
+      no += 4
+      for (let i = 0; i < n; i++) this.roadNames[i] = head.getUint16(no + i * 2, true)
+      const nLen = head.getUint32(no + n * 2, true)
+      const bytes = new Uint8Array(buf, no + n * 2 + 4, nLen)
+      for (const nm of new TextDecoder().decode(bytes).split('\u0000')) this.nameTable.push(nm)
     }
     let p = 0
     for (const [cls, count, width, flags] of meta) {
@@ -210,6 +224,29 @@ export class RoadNetwork {
     return best
   }
 
+  /** OSM street name of a road, or '' when it has none. */
+  nameOf(ri: number): string {
+    return this.nameTable[this.roadNames[ri] ?? 0] ?? ''
+  }
+
+  /** Name of the named road the point stands on (closest wins), or ''. */
+  roadAt(x: number, z: number): string {
+    const list = this.roadsNear(x, z)
+    if (!list) return ''
+    let best = ''
+    let bestD = Infinity
+    for (const ri of list) {
+      const nm = this.nameOf(ri)
+      if (!nm) continue
+      const r = this.roads[ri]
+      const hw = r.width / 2
+      if (x < r.minX - hw - 1 || x > r.maxX + hw + 1 || z < r.minZ - hw - 1 || z > r.maxZ + hw + 1) continue
+      const d = this.distToRoad(ri, x, z)
+      if (d <= hw + 1 && d < bestD) { bestD = d; best = nm }
+    }
+    return best
+  }
+
   /** Point accessors for the mesh builder. */
   x(i: number): number { return this.px[i] }
   z(i: number): number { return this.pz[i] }
@@ -218,13 +255,14 @@ export class RoadNetwork {
 /** Map-friendly view of the network's major roads (HUD minimap / world map). */
 export function toMapRoads(net: RoadNetwork): Array<{ name: string; kind: string; width: number; points: Array<[number, number]> }> {
   const out: Array<{ name: string; kind: string; width: number; points: Array<[number, number]> }> = []
-  for (const r of net.roads) {
+  for (let i = 0; i < net.roads.length; i++) {
+    const r = net.roads[i]
     const major = r.cls <= 4 || r.cls >= 8
     if (!major) continue
     const kind = r.cls <= 1 ? 'highway' : r.cls <= 3 ? 'arterial' : 'street'
     const points: Array<[number, number]> = []
     for (let k = r.start; k < r.start + r.count; k++) points.push([net.x(k), net.z(k)])
-    out.push({ name: '', kind, width: r.width, points })
+    out.push({ name: net.nameOf(i), kind, width: r.width, points })
   }
   return out
 }

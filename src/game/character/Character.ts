@@ -90,6 +90,11 @@ export class Character {
   flying = false
   private flyBlend = 0
 
+  /** Swimming: the Tigris. Buoyancy instead of gravity — you only swim up. */
+  swimming = false
+  private swimBlend = 0
+  private swimPhase = 0
+
   // --- dynamic animation state ---
   private time = 0
   private phase = 0
@@ -146,6 +151,8 @@ export class Character {
     private colliders: BoxCollider[],
     /** Walkable terrain height (world Y) at (x,z); flat 0 by default (test course). */
     private ground: (x: number, z: number, refY?: number) => number = () => 0,
+    /** Water body, if any: surface height and depth of water over the bed. */
+    private water: { level: number; depth: (x: number, z: number) => number } | null = null,
   ) {
     this.name = name
     this.rig = buildCharacter(shirtColor)
@@ -199,6 +206,7 @@ export class Character {
     this.prevJoint.clear()
     this.lookYaw = 0; this.lookPitch = 0
     this.moveBlend = 0; this.airBlend = 0; this.airVyLatch = 0; this.airFallLatch = 0
+    this.swimming = false; this.swimBlend = 0; this.swimPhase = 0
     this.descentRate = 0
     this.footDiffL = 0; this.footDiffR = 0
     this.footLiftL = 0; this.footLiftR = 0
@@ -248,6 +256,21 @@ export class Character {
     if (this.flying) {
       this.stepFlight(dt, wishDir, run, jumpHeld, descend)
       return
+    }
+    // Water: swim once most of the body is under, never for a splash on the
+    // ankles. Leaving happens when the water thins out or the feet find the bed.
+    if (this.water) {
+      const wl = this.water.level
+      const depth = this.water.depth(pos.x, pos.z)
+      if (!this.swimming) {
+        if (depth >= P.swimEnterDepth && pos.y <= wl - 0.35) this.swimming = true
+      } else if (depth < P.swimExitDepth || pos.y <= wl - depth + 0.02) {
+        this.swimming = false
+      }
+      if (this.swimming) {
+        this.stepSwim(dt, wishDir, run, jump || jumpHeld)
+        return
+      }
     }
     const wasGrounded = this.grounded
     const wishLen = clamp(wishDir.length(), 0, 1)
@@ -480,6 +503,60 @@ export class Character {
     }
     this.group.rotation.y = this.yaw
     this.animate(dt)
+  }
+
+  /**
+   * Swimming: the body floats with the water line across the chest and the
+   * feet hang below. Buoyancy replaces gravity, and it only ever pushes UP —
+   * holding jump rides higher out of the water, there is no dive input. The
+   * same per-part collision and world bounds still apply, so you swim into a
+   * bridge pier like you walk into it.
+   */
+  private stepSwim(dt: number, wishDir: THREE.Vector3, run: boolean, ascend: boolean) {
+    const pos = this.group.position
+    const w = this.water!
+    const wl = w.level
+    const depth = w.depth(pos.x, pos.z)
+    const bed = wl - depth
+    const speed = run ? P.swimSprint : P.swimSpeed
+    // Water has real drag: slow to get going, but you keep gliding.
+    const k = damp(dt, wishDir.lengthSq() > 0.01 ? 2.6 : 1.7)
+    this.velocity.x += (wishDir.x * speed - this.velocity.x) * k
+    this.velocity.z += (wishDir.z * speed - this.velocity.z) * k
+
+    // Ride the surface: feet hang swimFloatDepth under it at rest, less when
+    // holding jump (the body climbs so the water line drops to the waist).
+    const hang = ascend ? P.swimSurfaceDepth : P.swimFloatDepth
+    const floatFeet = Math.max(bed, wl - hang)
+    const buoyancy = clamp((floatFeet - pos.y) * 3.4, -P.swimClimb, P.swimClimb)
+    this.velocity.y += (buoyancy - this.velocity.y) * damp(dt, 5)
+
+    pos.x += this.velocity.x * dt
+    pos.z += this.velocity.z * dt
+    pos.y += this.velocity.y * dt
+
+    // World bounds and solid geometry still stop you.
+    if (pos.x > V) { pos.x = V; this.velocity.x = Math.min(0, this.velocity.x) }
+    if (pos.x < -V) { pos.x = -V; this.velocity.x = Math.max(0, this.velocity.x) }
+    if (pos.z > V) { pos.z = V; this.velocity.z = Math.min(0, this.velocity.z) }
+    if (pos.z < -V) { pos.z = -V; this.velocity.z = Math.max(0, this.velocity.z) }
+    this.resolvePartCollisions(pos)
+
+    // Never sink through the bed.
+    if (pos.y < bed) {
+      pos.y = bed
+      if (this.velocity.y < 0) this.velocity.y = 0
+    }
+    this.grounded = false
+    this.descentRate = 0
+
+    this.speed = Math.hypot(this.velocity.x, this.velocity.z)
+    if (wishDir.lengthSq() > 0.01) {
+      const targetYaw = Math.atan2(wishDir.x, wishDir.z)
+      this.yaw = angleLerp(this.yaw, targetYaw, Math.min(1, P.turnRate * 0.55 * dt))
+    }
+    this.group.rotation.y = this.yaw
+    this.animate(dt, false)
   }
 
   /**
@@ -828,6 +905,13 @@ export class Character {
     this.airBlend += ((grounded ? 0 : 1) - this.airBlend) * damp(dt, grounded ? 7 : 12)
     const mb = this.moveBlend
     this.flyBlend += ((this.flying ? 1 : 0) - this.flyBlend) * damp(dt, 6)
+    this.swimBlend += ((this.swimming ? 1 : 0) - this.swimBlend) * damp(dt, 4.5)
+    if (this.swimBlend > 0.01) {
+      const mv = clamp(this.speed / (P.swimSpeed * 0.9), 0, 1)
+      const crawl = clamp((this.speed - P.swimSpeed * 0.95) / (P.swimSprint - P.swimSpeed * 0.95), 0, 1)
+      // Real stroke rates: ~0.75 Hz breaststroke, ~1.25 Hz front crawl.
+      this.swimPhase += dt * TAU * (0.30 + 0.70 * mv) * (0.78 + crawl * 0.48)
+    }
 
     // --- Procedural gait: planted-foot IK -------------------------------
     // Both gaits are built from real foot contacts: a stance foot is held
@@ -1263,6 +1347,72 @@ export class Character {
       r.spine.rotation.x = to(r.spine.rotation.x, 0.06 + glide * 0.1)
     }
 
+    // --- Swim pose: treading water when still, breaststroke when cruising,
+    // flat front crawl at sprint speed. Blended in/out like the flight pose.
+    if (this.swimBlend > 0.01) {
+      const b = this.swimBlend
+      const to = (cur: number, target: number) => cur + (target - cur) * b
+      const mv = clamp(this.speed / (P.swimSpeed * 0.9), 0, 1)
+      const crawl = clamp((this.speed - P.swimSpeed * 0.95) / (P.swimSprint - P.swimSpeed * 0.95), 0, 1)
+      const sp = this.swimPhase
+      const s = Math.sin(sp), c = Math.cos(sp)
+
+      // Body: upright while treading, tipping flat (prone) as you get going.
+      r.hips.rotation.x = to(r.hips.rotation.x, 0.02 + (0.28 + crawl * 1.10) * mv)
+      r.spine.rotation.x = to(r.spine.rotation.x, 0.04 + crawl * 0.10)
+      // Treading sways gently; the crawl rolls the torso with each arm.
+      r.spine.rotation.z += Math.sin(t * 1.6) * 0.05 * (1 - mv) - Math.sin(sp) * 0.12 * crawl * mv
+
+      // --- arms ---------------------------------------------------------
+      // Treading: hands scull out to the sides in slow figure-eights.
+      const scull = Math.sin(t * 1.9)
+      const treadX = 0.18 + scull * 0.20
+      const treadZ = 1.02 + Math.sin(t * 1.9 + 1.1) * 0.16
+      const treadFore = -0.75 - scull * 0.25
+      // Breaststroke: both arms reach forward, sweep wide, then press back.
+      const bsX = -0.42 + 0.5 * c
+      const bsZ = lerp3(0.16, 0.95, 0.5 + 0.5 * c)
+      const bsFore = -0.30 - 0.5 * (0.5 - 0.5 * s)
+      // Front crawl: each arm windmills a full turn per cycle, half a turn
+      // apart — one hand enters ahead of the head while the other exits by
+      // the hip. The elbow folds through the recovery, straightens to catch.
+      const crXL = -sp
+      const crXR = -(sp + Math.PI)
+      const crZ = 0.16
+      const crForeL = -0.18 - 0.55 * clamp(Math.sin(sp + 1.2), 0, 1)
+      const crForeR = -0.18 - 0.55 * clamp(Math.sin(sp + 1.2 + Math.PI), 0, 1)
+
+      r.armL.rotation.x = to(r.armL.rotation.x, lerp3(treadX, lerp3(bsX, crXL, crawl), mv))
+      r.armR.rotation.x = to(r.armR.rotation.x, lerp3(treadX, lerp3(bsX, crXR, crawl), mv))
+      r.armL.rotation.z = to(r.armL.rotation.z, -lerp3(treadZ, lerp3(bsZ, crZ, crawl), mv))
+      r.armR.rotation.z = to(r.armR.rotation.z, lerp3(treadZ, lerp3(bsZ, crZ, crawl), mv))
+      r.foreL.rotation.x = to(r.foreL.rotation.x, lerp3(treadFore, lerp3(bsFore, crForeL, crawl), mv))
+      r.foreR.rotation.x = to(r.foreR.rotation.x, lerp3(treadFore, lerp3(bsFore, crForeR, crawl), mv))
+
+      // --- legs ---------------------------------------------------------
+      // Treading: slow eggbeater, knees cycling out of phase.
+      const egg = Math.sin(t * 1.8)
+      const treadLegL = -0.22 + egg * 0.30
+      const treadLegR = -0.22 - egg * 0.30
+      const treadShinL = 0.85 + egg * 0.35
+      const treadShinR = 0.85 - egg * 0.35
+      // Breaststroke: knees draw up and snap together with the arm press.
+      const bsLeg = 0.12 + 0.42 * (0.5 - 0.5 * c)
+      const bsShin = 0.12 + 0.85 * (0.5 - 0.5 * c)
+      // Crawl: flutter kick at twice the arm rate, legs nearly straight.
+      const flutter = Math.sin(sp * 2)
+      const crLegL = 0.12 + flutter * 0.20
+      const crLegR = 0.12 - flutter * 0.20
+      const crShin = 0.16 + Math.abs(flutter) * 0.14
+
+      r.legL.rotation.x = to(r.legL.rotation.x, lerp3(treadLegL, lerp3(bsLeg, crLegL, crawl), mv))
+      r.legR.rotation.x = to(r.legR.rotation.x, lerp3(treadLegR, lerp3(bsLeg, crLegR, crawl), mv))
+      r.shinL.rotation.x = to(r.shinL.rotation.x, lerp3(treadShinL, lerp3(bsShin, crShin, crawl), mv))
+      r.shinR.rotation.x = to(r.shinR.rotation.x, lerp3(treadShinR, lerp3(bsShin, crShin, crawl), mv))
+      r.legL.rotation.z = -0.06 * b
+      r.legR.rotation.z = 0.06 * b
+    }
+
     // --- Head / neck: camera tracking (GTA-style), or movement/idle look ---
     // When a camera look target is set (local player + networked peers),
     // the gaze follows the camera direction, but the body-relative yaw is
@@ -1316,6 +1466,12 @@ export class Character {
       const lift = this.flyBlend * clamp(r.hips.rotation.x, 0, 1.4)
       r.neck.rotation.x -= lift * 0.3
       r.head.rotation.x -= lift * 0.42
+    }
+    // Same in the water: keep the face above the surface while swimming flat.
+    if (this.swimBlend > 0.01) {
+      const lift = this.swimBlend * clamp(r.hips.rotation.x, 0, 1.4)
+      r.neck.rotation.x -= lift * 0.34
+      r.head.rotation.x -= lift * 0.46
     }
 
     // Final pass: no limb/body segment may clip through the world.

@@ -24,6 +24,10 @@ export interface World {
   ground: (x: number, z: number, refY?: number) => number
   /** What a foot lands on at (x,z): asphalt or desert sand. */
   surfaceAt: (x: number, z: number) => 'road' | 'sand'
+  /** Y of the water surface (the Tigris floods to sea level). */
+  waterLevel: number
+  /** Metres of water above the river bed at (x,z); 0 on dry land. */
+  waterDepthAt: (x: number, z: number) => number
   /** Per-frame: stream chunks around the local player + peers, move the sun. */
   update: (fx: number, fz: number, peers?: ReadonlyArray<{ x: number; z: number }>) => void
   /** Switch view radius + fog for a quality tier. */
@@ -346,6 +350,9 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
     return deck > base && refY >= deck - 0.6 ? deck : base
   }
   const surfaceAt = (x: number, z: number): 'road' | 'sand' => (roadLiftAt(x, z) > 0 ? 'road' : 'sand')
+  const waterLevel = CONFIG.world.seaLevel
+  const waterDepthAt = (x: number, z: number): number =>
+    Math.max(0, waterLevel - terrain.meshHeightAt(x, z))
   const qcfg = QUALITY_VIEW[opts.quality ?? 'high']
   scene.fog = new THREE.Fog(FOG_COLOR, qcfg.fogNear, qcfg.fogFar)
 
@@ -377,6 +384,8 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
     map,
     ground,
     surfaceAt,
+    waterLevel,
+    waterDepthAt,
     update(fx: number, fz: number, peers: ReadonlyArray<{ x: number; z: number }> = []) {
       sky.update(fx, fz, now() / 1000)
       // Snap the sun shadow target to 2 m steps so texels don't shimmer.

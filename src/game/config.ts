@@ -55,6 +55,14 @@ export const CONFIG = {
     flySpeed: 16.7, // 60 km/h cruise
     flySprint: 33.3, // 120 km/h with Shift held
     flyClimb: 9, // vertical speed up/down (m/s)
+    // Swimming (the Tigris). You only ever swim UP — there is no dive key.
+    swimSpeed: 1.6, // breaststroke cruise (m/s)
+    swimSprint: 3.2, // front crawl with Shift (m/s)
+    swimClimb: 1.15, // rise rate while holding jump (m/s)
+    swimEnterDepth: 1.15, // water deeper than this → most of the body is under
+    swimExitDepth: 0.78, // shallower than this → back on your feet
+    swimFloatDepth: 1.2, // how far the feet hang below the surface at rest
+    swimSurfaceDepth: 0.72, // feet depth when holding jump (body rides high)
   },
   look: {
     // Head/neck camera tracking (GTA-style): the head follows where the

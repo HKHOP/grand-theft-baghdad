@@ -140,22 +140,3 @@ export function groundAt(terrain: Terrain, x: number, z: number): number {
   return Math.max(terrain.meshHeightAt(x, z), -CONFIG.world.wadeDepth)
 }
 
-/** Human-readable location for HUD / pause map. */
-export function placeNameAt(terrain: Terrain, x: number, z: number): string {
-  const rx = tigrisX(z)
-  const dr = Math.abs(x - rx)
-  const h = terrain.heightAt(x, z)
-  if (h < 0.35 && dr < RIVER_HALF + 40) return 'Tigris River'
-  let best = ''
-  let bestScore = Infinity
-  for (const d of DISTRICTS) {
-    const dist = Math.hypot(x - d.x, z - d.z)
-    if (dist <= d.radius) {
-      const score = dist / d.radius
-      if (score < bestScore) { bestScore = score; best = d.name }
-    }
-  }
-  if (best) return best
-  if (h < 0.15) return 'Tigris River'
-  return 'Baghdad Outskirts'
-}
