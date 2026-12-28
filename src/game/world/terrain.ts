@@ -1,6 +1,7 @@
 import { CONFIG } from '../config'
 import { DISTRICTS, LAND_LEVEL, RIVER_HALF, tigrisX } from './districts'
 import { BRIDGES } from './bridges'
+import { borderDistance, insideBaghdad } from './baghdad'
 import { fbm2, lerp, smoothstep } from './random'
 
 /**
@@ -13,6 +14,9 @@ import { fbm2, lerp, smoothstep } from './random'
  * every streamed chunk mesh, every road ribbon and the character physics
  * sample the exact same vertices and triangle diagonal.
  */
+/** How far (m) the ground drops below the water plane outside the city border. */
+const SKIRT_DEPTH = 9
+
 export class Terrain {
   readonly half: number
   readonly cells: number
@@ -28,6 +32,15 @@ export class Terrain {
   }
 
   private rawHeight(x: number, z: number): number {
+    // The land IS Baghdad: inside the real municipal outline we build the
+    // floodplain, outside it the ground falls away under the water plane so
+    // the city's shape is the map's coastline.
+    if (!insideBaghdad(x, z)) {
+      const d = borderDistance(x, z)
+      if (d > 26) return -SKIRT_DEPTH
+      return -SKIRT_DEPTH * smoothstep(0, 26, d)
+    }
+
     const seed = this.seed
     // Gentle floodplain undulation.
     let h = LAND_LEVEL
