@@ -12,8 +12,8 @@ export const CONFIG = {
     chunkSize: 256, // streamed chunk edge (m) — terrain, roads, buildings, trees
     viewRadius: 1160, // high-quality streaming radius (m); fog hides the cutoff
     colliderRadius: 110, // physics colliders kept active around each player (m)
-    fogNear: 260,
-    fogFar: 1120,
+    // (Linear fog removed: visibility is the volumetric height fog in
+    // world/heightFog.ts, density per quality tier in World.QUALITY_VIEW.)
     sunElevation: 0.9,
     // MAP OVERHAUL IN PROGRESS. The generated city (road ribbons, city blocks,
     // landmarks, bridges, trees) is stripped so the world loads instantly and
@@ -87,9 +87,12 @@ export const CONFIG = {
     pitchRate: 9,
   },
   camera: {
-    distance: 5.6, // default boom length — GTA-ish shoulder framing
-    minDistance: 3.0,
-    maxDistance: 12,
+    // Boom lengths scaled × bodyScale from the original 5.6 / 3.0 / 12 m
+    // (those framed a 1.86 m figure; on the 0.68× body they sat too far
+    // out). Default opens at the closest zoom (minDistance), per request.
+    distance: 2.0, // default boom length = closest zoom
+    minDistance: 2.0,
+    maxDistance: 8.2,
     pitch: 0.18, // default downward tilt: low, near shoulder height
     pitchMin: -0.9, // ~52° up — enough to watch the Baghdad sky and its clouds
     pitchMax: 1.15,

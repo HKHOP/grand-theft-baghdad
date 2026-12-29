@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { CONFIG } from '../config'
+import { applyHeightFog } from '../world/heightFog'
 
 export interface CharacterRig {
   group: THREE.Group // origin at the FEET
@@ -19,7 +20,7 @@ export interface CharacterRig {
 }
 
 const mat = (color: number, roughness = 0.92) =>
-  new THREE.MeshStandardMaterial({ color, roughness, flatShading: true })
+  applyHeightFog(new THREE.MeshStandardMaterial({ color, roughness, flatShading: true }))
 
 /** Tapered low-poly limb segment hanging from its pivot (points down -Y). */
 function limb(rTop: number, rBottom: number, len: number, material: THREE.Material) {

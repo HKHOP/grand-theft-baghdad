@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { CONFIG } from '../config'
 import { RIVER_HALF, tigrisX } from './districts'
 import { MeshBuilder } from './geometry'
+import { applyHeightFog } from './heightFog'
 import { hash4 } from './random'
 
 /**
@@ -17,11 +18,11 @@ export function buildWater(scene: THREE.Scene): THREE.Mesh {
   // ribbons and riverbed triangles show through and shimmer against the
   // plane at the shoreline (the jittery edges). With depthWrite on and no
   // blending the waterline is a clean, stable intersection.
-  const mat = new THREE.MeshStandardMaterial({
+  const mat = applyHeightFog(new THREE.MeshStandardMaterial({
     color: 0x1d6280,
     roughness: 0.2,
     metalness: 0.25,
-  })
+  }))
   const water = new THREE.Mesh(geo, mat)
   water.position.y = CONFIG.world.seaLevel
   water.name = 'water'

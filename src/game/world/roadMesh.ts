@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { CONFIG } from '../config'
 import { MeshBuilder } from './geometry'
+import { applyHeightFog } from './heightFog'
 import { smoothstep } from './random'
 import { ROAD_STYLES, type RoadNetwork, type RoadRecord, type RoadStyle } from './RoadNetwork'
 import type { Terrain } from './terrain'
@@ -32,20 +33,20 @@ let markMat: THREE.MeshStandardMaterial | null = null
 
 export function roadMaterial(): THREE.MeshStandardMaterial {
   if (!roadMat) {
-    roadMat = new THREE.MeshStandardMaterial({
+    roadMat = applyHeightFog(new THREE.MeshStandardMaterial({
       vertexColors: true, roughness: 1, metalness: 0,
       polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
-    })
+    }))
   }
   return roadMat
 }
 
 export function markingMaterial(): THREE.MeshStandardMaterial {
   if (!markMat) {
-    markMat = new THREE.MeshStandardMaterial({
+    markMat = applyHeightFog(new THREE.MeshStandardMaterial({
       vertexColors: true, roughness: 1, metalness: 0,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
-    })
+    }))
   }
   return markMat
 }

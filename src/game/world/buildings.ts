@@ -6,6 +6,7 @@ import { LANDMARKS } from './landmarks'
 import { BUILDING_PALETTES, colorVariation } from './palettes'
 import { districtHasLocalGrid, mainRoadClearance, streetWidth } from './roads'
 import { MeshBuilder, plainMat } from './geometry'
+import { applyHeightFog } from './heightFog'
 import { hash4 } from './random'
 import type { Terrain } from './terrain'
 import type { BoxCollider, DistrictDef, DistrictStyle } from './types'
@@ -411,7 +412,7 @@ export function buildTreeMeshes(trees: readonly TreeSpot[]): THREE.Object3D[] {
     trunkGeo.translate(0, 1.9, 0)
     crownGeo = new THREE.IcosahedronGeometry(2.6, 0)
     trunkMat = plainMat(0x6b4a2f, { rough: 1 })
-    crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true })
+    crownMat = applyHeightFog(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true }))
   }
   const trunks = new THREE.InstancedMesh(trunkGeo!, trunkMat!, trees.length)
   const crowns = new THREE.InstancedMesh(crownGeo!, crownMat!, trees.length)

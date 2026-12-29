@@ -1,4 +1,8 @@
 import * as THREE from 'three'
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
+import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js'
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import './game.css'
 import { CONFIG } from './config'
 import { InputManager } from './input/InputManager'
@@ -59,6 +63,26 @@ export function createGame(
 
   const scene = new THREE.Scene()
   const camera = new THREE.PerspectiveCamera(60, container.clientWidth / container.clientHeight, 0.25, 2400) // near 0.25 (was 0.1): depth precision at range, stops shoreline z-fighting shimmer
+
+  // Ambient occlusion (SSAO) + soft-shadow post chain, high tier only:
+  // RenderPass → SSAOPass → OutputPass. MSAA render target (samples 4)
+  // because the composer path bypasses the default framebuffer's AA.
+  // Balanced/performance render straight (terrain vertex AO still grounds
+  // the city there). Kernel sizes are world metres: 0.7 m contact radius.
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(
+    container.clientWidth, container.clientHeight, { type: THREE.HalfFloatType, samples: 4 },
+  ))
+  composer.addPass(new RenderPass(scene, camera))
+  const ssaoPass = new SSAOPass(scene, camera, container.clientWidth, container.clientHeight)
+  ssaoPass.kernelRadius = 0.7
+  ssaoPass.minDistance = 0.03
+  ssaoPass.maxDistance = 1.5
+  composer.addPass(ssaoPass)
+  composer.addPass(new OutputPass())
+  const renderFrame = () => {
+    if (quality === 'high') composer.render()
+    else renderer.render(scene, camera)
+  }
   const world = buildWorld(scene, { shadows: quality !== 'performance', quality })
   const { colliders, map } = world
   const ground = world.ground
@@ -186,6 +210,8 @@ export function createGame(
     try { localStorage.setItem('gtb-quality', q) } catch { /* storage unavailable */ }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelCapFor(q)))
     renderer.setSize(container.clientWidth, container.clientHeight)
+    composer.setPixelRatio(renderer.getPixelRatio())
+    composer.setSize(container.clientWidth, container.clientHeight)
     const shadows = q !== 'performance'
     renderer.shadowMap.enabled = shadows
     renderer.shadowMap.needsUpdate = true
@@ -197,7 +223,7 @@ export function createGame(
       }
     })
     // Resizing cleared the drawing buffer; keep the paused backdrop alive.
-    if (paused) renderer.render(scene, camera)
+    if (paused) renderFrame()
   }
 
   const applySensitivity = (v: number) => {
@@ -363,8 +389,9 @@ export function createGame(
     camera.aspect = w / h
     camera.updateProjectionMatrix()
     renderer.setSize(w, h)
+    composer.setSize(w, h)
     // Keep the blurred pause backdrop populated when the window resizes.
-    if (paused) renderer.render(scene, camera)
+    if (paused) renderFrame()
   }
   window.addEventListener('resize', onResize)
 
@@ -520,7 +547,7 @@ export function createGame(
       peers: blipBuf,
     })
 
-    renderer.render(scene, camera)
+    renderFrame()
   }
   tick()
 
@@ -552,6 +579,8 @@ export function createGame(
       scene.traverse((o) => {
         if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose() }
       })
+      ssaoPass.dispose()
+      composer.dispose()
       renderer.dispose()
       renderer.domElement.remove()
     },

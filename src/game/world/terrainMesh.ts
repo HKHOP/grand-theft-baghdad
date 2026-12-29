@@ -4,7 +4,12 @@ import { GROUND_COLORS, mixHex } from './palettes'
 import { fbm2, smoothstep } from './random'
 import { vegetationAt, type VegKind } from './baghdadVegetation'
 import type { Terrain } from './terrain'
+import { applyHeightFog } from './heightFog'
 
+/** 8 compass neighbours 2 grid cells (16 m) out, for terrain vertex AO. */
+const AO_RING: ReadonlyArray<readonly [number, number]> = [
+  [2, 0], [-2, 0], [0, 2], [0, -2], [2, 2], [-2, -2], [2, -2], [-2, 2],
+]
 const URBAN = 0xb9aa8f
 const AIRPORT = 0xb4b0a2
 const RIVER_BED = 0x5f6d5a
@@ -71,7 +76,7 @@ export function terrainColor(terrain: Terrain, x: number, z: number, h: number, 
 let terrainMat: THREE.MeshStandardMaterial | null = null
 export function terrainMaterial(): THREE.MeshStandardMaterial {
   if (!terrainMat) {
-    terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 })
+    terrainMat = applyHeightFog(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 }))
   }
   return terrainMat
 }
@@ -102,6 +107,15 @@ export function buildTerrainChunkGeometry(terrain: Terrain, cx: number, cz: numb
       const k = (j * n + i) * 3
       pos[k] = x; pos[k + 1] = h; pos[k + 2] = z
       c.set(terrainColor(terrain, x, z, h, terrain.seed))
+      // Baked vertex AO (all quality tiers): concave ground (pits, channel
+      // banks, lee of rises) darkens, convex ground stays lit. Ring of
+      // neighbours 16 m out on the global node grid — seamless across
+      // chunk borders, heights already cached. Subtle by design; SSAO
+      // (high tier) handles the fine contact detail.
+      let ring = 0
+      for (const [dx, dz] of AO_RING) ring += terrain.nodeHeight(ix + dx, iz + dz)
+      const ao = Math.min(1.05, Math.max(0.84, 1 - ((ring / 8) - h) * 0.045))
+      c.multiplyScalar(ao)
       col[k] = c.r; col[k + 1] = c.g; col[k + 2] = c.b
       // Analytic grid normals (shared across chunk borders → no seams).
       const hl = terrain.nodeHeight(ix - 1, iz), hr = terrain.nodeHeight(ix + 1, iz)

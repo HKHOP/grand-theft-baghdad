@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { applyHeightFog } from './heightFog'
 
 const _c = new THREE.Color()
 const _c2 = new THREE.Color()
@@ -109,10 +110,10 @@ export function plainMat(color: number, opts: { rough?: number; metal?: number; 
   const key = `${color}|${rough}|${metal}|${emissive}|${opts.transparent ? 1 : 0}|${opts.opacity ?? 1}`
   const hit = matCache.get(key)
   if (hit) return hit
-  const m = new THREE.MeshStandardMaterial({
+  const m = applyHeightFog(new THREE.MeshStandardMaterial({
     color, roughness: rough, metalness: metal, emissive,
     transparent: opts.transparent ?? false, opacity: opts.opacity ?? 1,
-  })
+  }))
   matCache.set(key, m)
   return m
 }

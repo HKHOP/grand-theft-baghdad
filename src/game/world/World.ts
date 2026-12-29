@@ -13,6 +13,7 @@ import { roadNetwork, toMapRoads } from './RoadNetwork'
 import { getTerrain, groundAt, type Terrain } from './terrain'
 import { buildTerrainChunkGeometry, terrainMaterial } from './terrainMesh'
 import { buildWater } from './water'
+import { applyHeightFog, setHeightFogDensity } from './heightFog'
 import type { BoxCollider, Road, WorldMapData } from './types'
 
 export interface World {
@@ -48,28 +49,31 @@ interface Chunk {
 }
 
 const CHUNK = CONFIG.world.chunkSize
-const FOG_COLOR = 0xd2e1e9
 
-const QUALITY_VIEW: Record<Quality, { view: number; fogNear: number; fogFar: number }> = {
-  high: { view: CONFIG.world.viewRadius, fogNear: CONFIG.world.fogNear, fogFar: CONFIG.world.fogFar },
-  balanced: { view: 800, fogNear: 170, fogFar: 770 },
-  performance: { view: 540, fogNear: 130, fogFar: 510 },
+// Height-fog density per tier (see heightFog.ts) — denser on weaker tiers,
+// whose shorter view radius would otherwise pop streamed chunks in hard.
+const QUALITY_VIEW: Record<Quality, { view: number; fogDensity: number }> = {
+  high: { view: CONFIG.world.viewRadius, fogDensity: 0.00135 },
+  balanced: { view: 800, fogDensity: 0.0017 },
+  performance: { view: 540, fogDensity: 0.0022 },
 }
 
 let buildingMat: THREE.MeshStandardMaterial | null = null
 function buildingMaterial(): THREE.MeshStandardMaterial {
-  if (!buildingMat) buildingMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0 })
+  if (!buildingMat) buildingMat = applyHeightFog(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0 }))
   return buildingMat
 }
 
 /** Sky + sun lighting whose shadow frustum follows the player. */
-function buildSkyAndSun(scene: THREE.Scene, shadows: boolean): THREE.DirectionalLight {
+function buildSkyAndSun(scene: THREE.Scene, shadows: boolean, shadowMapSize = 2048): THREE.DirectionalLight {
   scene.add(new THREE.HemisphereLight(0xd4e7ff, 0x9d8663, 1.05))
   const sun = new THREE.DirectionalLight(0xffe6bd, 2.25)
   sun.position.set(90, 160, 55)
   sun.castShadow = shadows
   if (shadows) {
-    sun.shadow.mapSize.set(2048, 2048)
+    // Soft directional shadows: renderer uses PCFSoftShadowMap (Game.ts);
+    // texel density by tier (2048 high / 1024 balanced).
+    sun.shadow.mapSize.set(shadowMapSize, shadowMapSize)
     const s = 90
     sun.shadow.camera.left = -s; sun.shadow.camera.right = s
     sun.shadow.camera.top = s; sun.shadow.camera.bottom = -s
@@ -101,10 +105,12 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
   const seed = CONFIG.world.seed
   const terrain = getTerrain()
   scene.background = new THREE.Color(0x9fc6e2)
-  scene.fog = new THREE.Fog(FOG_COLOR, CONFIG.world.fogNear, CONFIG.world.fogFar)
+  // No scene.fog: volumetric height fog lives in the materials themselves
+  // (heightFog.ts), density per quality tier.
+  setHeightFogDensity(QUALITY_VIEW[opts.quality ?? 'high'].fogDensity)
 
   buildWater(scene)
-  const sun = buildSkyAndSun(scene, opts.shadows)
+  const sun = buildSkyAndSun(scene, opts.shadows, opts.quality === 'balanced' ? 1024 : 2048)
   // Sky dome + volumetric clouds: the background is painted by the dome now,
   // so the flat clear colour stays only as a fallback behind it.
   const sky: Sky = buildSky(scene, sun.position.clone().sub(sun.target.position), opts.quality ?? 'high')
@@ -353,8 +359,7 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
   const waterLevel = CONFIG.world.seaLevel
   const waterDepthAt = (x: number, z: number): number =>
     Math.max(0, waterLevel - terrain.meshHeightAt(x, z))
-  const qcfg = QUALITY_VIEW[opts.quality ?? 'high']
-  scene.fog = new THREE.Fog(FOG_COLOR, qcfg.fogNear, qcfg.fogFar)
+  setHeightFogDensity(QUALITY_VIEW[opts.quality ?? 'high'].fogDensity)
 
   // HUD maps draw the real network's major roads (and nothing procedural).
   const netRoads = roadNetwork()
@@ -399,7 +404,7 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
     setQuality(q: Quality) {
       const cfg = QUALITY_VIEW[q]
       viewRadius = cfg.view
-      scene.fog = new THREE.Fog(FOG_COLOR, cfg.fogNear, cfg.fogFar)
+      setHeightFogDensity(cfg.fogDensity)
       sky.setQuality(q)
       dirtyColliders = true
       lastFx = NaN
