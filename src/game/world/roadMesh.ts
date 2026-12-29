@@ -76,6 +76,8 @@ const OVERPASS_CLEARANCE = 5.2
  */
 interface ChainInfo {
   deckY: number
+  /** Minimum clearance the deck keeps over the ground mid-span (m). */
+  minClear: number
   totalLen: number
   ramp: number
   /** Distance along the chain to this way's chain-start point. */
@@ -211,8 +213,18 @@ function buildChain(net: RoadNetwork, terrain: Terrain, ri0: number): Map<number
       }
     }
   }
-  const spansWater = bank - low > 1.5
+  // "Spans water" means the ground along the span actually falls below
+  // the water plane — NOT merely that the span dips >1.5 m below its banks.
+  // The old relative test misclassified every overpass over a dry dip or
+  // hollow as a water span and gave it bank+0.7 m: a deck skimming the
+  // road below for no reason (measured: hundreds of ways <1 m clearance).
+  const spansWater = low < CONFIG.world.seaLevel + 0.25
   const deckY = bank + (spansWater ? 0.7 : OVERPASS_CLEARANCE)
+  // Clearance floor for the profile: over land the deck never comes within
+  // OVERPASS_CLEARANCE of the ground mid-span, even where terrain rises
+  // through the level deck line (long viaducts following contours were
+  // measured at 0.00 m clearance — buried decks with ground-level walls).
+  const minClear = spansWater ? 0.9 : OVERPASS_CLEARANCE
 
   let totalLen = 0
   const lens = chain.map((m) => { const l = wayLength(net, m.ri); totalLen += l; return l })
@@ -220,7 +232,7 @@ function buildChain(net: RoadNetwork, terrain: Terrain, ri0: number): Map<number
   const out = new Map<number, ChainInfo>()
   let acc = 0
   for (let i = 0; i < chain.length; i++) {
-    out.set(chain[i].ri, { deckY, totalLen, ramp, startDist: acc, reverse: chain[i].reverse, wayLen: lens[i] })
+    out.set(chain[i].ri, { deckY, minClear, totalLen, ramp, startDist: acc, reverse: chain[i].reverse, wayLen: lens[i] })
     acc += lens[i]
   }
   return out
@@ -229,7 +241,7 @@ function buildChain(net: RoadNetwork, terrain: Terrain, ri0: number): Map<number
 function chainInfo(net: RoadNetwork, terrain: Terrain, ri: number): ChainInfo {
   // Defensive: only bridge ways belong to chains. (Callers filter, but a
   // stray non-bridge query must not poison the cache for real members.)
-  if (!net.roads[ri]?.bridge) return { deckY: 0, totalLen: 0, ramp: 1, startDist: 0, reverse: false, wayLen: 0 }
+  if (!net.roads[ri]?.bridge) return { deckY: 0, minClear: 0, totalLen: 0, ramp: 1, startDist: 0, reverse: false, wayLen: 0 }
   let byTerrain = chainCache.get(net)
   if (!byTerrain) { byTerrain = new WeakMap(); chainCache.set(net, byTerrain) }
   let byRoad = byTerrain.get(terrain)
@@ -277,7 +289,11 @@ export function bridgeHeightAt(net: RoadNetwork, terrain: Terrain, ri: number, x
   const nx = net.x(bestI) + (net.x(bestI + 1) - net.x(bestI)) * bestT
   const nz = net.z(bestI) + (net.z(bestI + 1) - net.z(bestI)) * bestT
   const ground = terrain.meshHeightAt(nx, nz)
-  const h = Math.max(ground, ground + (info.deckY - ground) * ease)
+  const levelH = Math.max(ground, ground + (info.deckY - ground) * ease)
+  // Clearance floor: the level deck wins over valleys (stays high), but
+  // where terrain rises through the level line the deck follows the
+  // ground at minClear instead of burying into it.
+  const h = Math.max(levelH, ground + info.minClear * ease)
   // Abutment ends can land in the analytic channel (the carved Tigris is
   // offset from the real river in places, so a real bank-side abutment may
   // sit in modelled water). Never let deck hide below the surface: blend
@@ -808,6 +824,50 @@ function emitPiers(
 
 const PARAPET_PIECE = 3
 const PARAPET_THICK = 0.22
+/**
+ * Below this deck clearance (m) a parapet is pointless — the deck is
+ * essentially at grade (ramp toes, causeway approaches) and the wall
+ * only reads as a barrier beside/along the road. Suppressed visually
+ * and in colliders with the same bridgeHeightAt probe.
+ */
+const PARAPET_MIN_CLEAR = 1.25
+function parapetClearanceOk(net: RoadNetwork, terrain: Terrain, ri: number, x: number, z: number): boolean {
+  return bridgeHeightAt(net, terrain, ri, x, z) - terrain.meshHeightAt(x, z) >= PARAPET_MIN_CLEAR
+}
+
+/**
+ * True when another bridge carriageway runs just beyond this side of the
+ * deck — the median side of a dual carriageway. Those facing parapets
+ * read as a white barrier down the middle of the road (screenshot
+ * complaint), so both the visual parapet and its collider are suppressed
+ * there; outer parapets stay. Same probe formula for mesh and colliders
+ * (candidate ways from the 3×3 chunk neighbourhood) so they always agree.
+ */
+function adjacentBridgeSide(
+  net: RoadNetwork, candidates: readonly number[], selfRi: number,
+  px: number, pz: number, nx: number, nz: number, s: number, hw: number,
+): boolean {
+  const probeX = px + nx * s * (hw + 2.0)
+  const probeZ = pz + nz * s * (hw + 2.0)
+  for (const other of candidates) {
+    if (other === selfRi) continue
+    if (net.distToRoad(other, probeX, probeZ) < net.roads[other].width / 2 + 3.0) return true
+  }
+  return false
+}
+
+/** Bridge road indices in the 3×3 chunk neighbourhood (parapet probes). */
+function bridgeCandidates(net: RoadNetwork, cx: number, cz: number): number[] {
+  const out = new Set<number>()
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      for (const ri of net.roadsInChunk(cx + dx, cz + dz)) {
+        if (net.roads[ri].bridge) out.add(ri)
+      }
+    }
+  }
+  return [...out]
+}
 
 /**
  * Solid bits of the road network: bridge piers and parapets, as box colliders.
@@ -817,6 +877,7 @@ export function roadCollidersForChunk(
   terrain: Terrain, net: RoadNetwork, cx: number, cz: number,
 ): BoxCollider[] {
   const out: BoxCollider[] = []
+  const candidates = bridgeCandidates(net, cx, cz)
   const minX = cx * ROAD_CHUNK, maxX = minX + ROAD_CHUNK
   const minZ = cz * ROAD_CHUNK, maxZ = minZ + ROAD_CHUNK
   for (const ri of net.roadsInChunk(cx, cz)) {
@@ -850,6 +911,10 @@ export function roadCollidersForChunk(
             bridgeHeightAt(net, terrain, ri, x1, z1),
           )
           for (const s of [1, -1]) {
+            // Median-side parapets are suppressed when a parallel
+            // carriageway runs alongside (see adjacentBridgeSide).
+            if (adjacentBridgeSide(net, candidates, ri, (x0 + x1) / 2, (z0 + z1) / 2, nx, nz, s, r.width / 2)) continue
+            if (!parapetClearanceOk(net, terrain, ri, (x0 + x1) / 2, (z0 + z1) / 2)) continue
             const o0x = x0 + nx * rail * s, o0z = z0 + nz * rail * s
             const o1x = x1 + nx * rail * s, o1z = z1 + nz * rail * s
             out.push({
@@ -881,7 +946,7 @@ function deckFan(b: MeshBuilder, terrain: Terrain, net: RoadNetwork, ri: number,
 }
 
 /** Bridge span: a level deck with side skirts and parapets. */
-function emitBridge(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, net: RoadNetwork, l: SampleLine, rect: ChunkRect) {
+function emitBridge(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, net: RoadNetwork, l: SampleLine, rect: ChunkRect, candidates: readonly number[]) {
   const { xs, zs, hw, color } = l
   const ys: number[] = []
   for (let i = 0; i < xs.length; i++) ys.push(bridgeHeightAt(net, terrain, l.ri, xs[i], zs[i]))
@@ -913,6 +978,13 @@ function emitBridge(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, net: 
       const a0x = s > 0 ? ax : bx, a0z = s > 0 ? az : bz, a0y = s > 0 ? ay : by
       const a1x = s > 0 ? bx : ax, a1z = s > 0 ? bz : az, a1y = s > 0 ? by : ay
       wallQuad(b, a0x + ex, a0z + ez, a0y - DECK_SKIRT, a0y, a1x + ex, a1z + ez, a1y - DECK_SKIRT, a1y, ox, oz, WALL_COLOR, 0.92)
+      // Median-side parapets are suppressed where a parallel carriageway
+      // runs alongside (see adjacentBridgeSide) — no white barrier down
+      // the middle of a dual carriageway; the deck skirt still closes
+      // the slab edge. Collider side uses the same predicate. Parapets
+      // also vanish where the deck is near grade (ramp toes, causeways).
+      if (adjacentBridgeSide(net, candidates, l.ri, (ax + bx) / 2, (az + bz) / 2, sx, sz, s, hw)) continue
+      if (!parapetClearanceOk(net, terrain, l.ri, (ax + bx) / 2, (az + bz) / 2)) continue
       wallQuad(b, a0x + px, a0z + pz, a0y, a0y + PARAPET, a1x + px, a1z + pz, a1y, a1y + PARAPET, ox, oz, WALL_COLOR, 0.96)
       wallQuad(b, a1x + px, a1z + pz, a1y, a1y + PARAPET, a0x + px, a0z + pz, a0y, a0y + PARAPET, -ox, -oz, WALL_COLOR, 0.86)
       // Parapet cap: a thin strip across the wall top (absolute offsets, in
@@ -983,8 +1055,9 @@ export function buildRoadMeshesForChunk(
   const junctions = findJunctions(lines)
 
   const rect: ChunkRect = { minX, maxX, minZ, maxZ }
+  const candidates = bridgeCandidates(net, cx, cz)
   for (const l of lines) {
-    if (l.bridge) emitBridge(b, dashes, terrain, net, l, rect)
+    if (l.bridge) emitBridge(b, dashes, terrain, net, l, rect, candidates)
     else emitRun(b, dashes, terrain, l, junctions, rect)
   }
   for (const j of junctions) drawJunction(b, terrain, j)

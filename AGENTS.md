@@ -52,6 +52,11 @@ Web-based 3D GTA-style game in Baghdad. Read this before touching code.
   - Drawers/panels scroll (`touch-action: pan-y`); the game canvas/HUD never scrolls.
 - Performance on phones matters: cap pixel ratio by quality setting, lazy-load everything heavy, dispose on exit.
 
+## Standing rules
+
+- **Always push to GitHub when a task is done** (commit + push to the tracked upstream `source` branch).
+- **Never run headless Chromium/browser tests.** Verification is script harnesses only (node/esbuild scripts that import the real modules and assert numbers) plus `npm run build`.
+
 ## Verification (before saying "done")
 
 - `npm run build` must pass; confirm the menu chunk stays separate/tiny.
