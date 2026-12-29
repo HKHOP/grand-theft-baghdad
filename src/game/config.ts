@@ -59,7 +59,8 @@ const POLICE: CarModelDef = {
   gripL: 24,
   gripR: 156,
   starter: { x: 0.17, y: 0.82, z: 0.4 },
-  lamps: { brake: ['brake', 'light', 'tail'], head: ['headlight', 'light', 'Headlight'] },
+  // real material names from police.glb (it has no separate head lens)
+  lamps: { brake: ['brake'], head: [] },
 }
 
 // Kia Tasman pickup. Its length runs along −X in the raw file (front at
@@ -78,7 +79,10 @@ const KIA: CarModelDef = {
   gripL: 24,
   gripR: 156,
   starter: { x: -0.2, y: 1.0, z: 0.42 },
-  lamps: { brake: ['brake', 'tail'], head: ['headlight', 'lamp', 'Light'] },
+  lamps: {
+    brake: ['rearlamp_red_267109988', 'rearlamp_off_267110486'],
+    head: ['headlamp_main_267110069', 'inside_headlamp_267200511'],
+  },
 }
 
 export const CONFIG = {
