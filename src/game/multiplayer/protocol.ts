@@ -8,6 +8,10 @@ export interface CarNet {
   /** Forward speed (m/s), front-wheel angle (rad), door 0…1, engine on. */
   speed: number; steer: number; door: number
   engine: boolean
+  /** Lamp levels 0…1: brake lights and headlights. */
+  brake: number; head: number
+  /** Body roll (rad): a flipped car has to look flipped to everyone. */
+  roll: number
   /** Player id in the driver's seat, or '' when the car is empty. */
   driver: string
 }

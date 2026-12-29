@@ -484,7 +484,12 @@ export function createGame(
 
     // Interact (F / pad Y / touch ENTER): get in the nearest car, or get out.
     if (input.consumeInteract()) {
-      if (!cars.tryInteract(local) && isClient) {
+      const did = cars.tryInteract(local)
+      if (did === 'shove-fail') {
+        hud.subtitle([{ text: 'It will not budge', accent: 'amber' }, ' — try again'])
+      } else if (did === 'shove-ok') {
+        hud.subtitle([{ text: 'Back on its wheels', accent: 'green' }])
+      } else if (did === 'none' && isClient) {
         // Room v1: the host owns the vehicles, so a client cannot take one.
         hud.subtitle([{ text: 'Vehicles are host-driven', accent: 'amber' }, ' in this room — ask the host to get in'])
       }
@@ -623,9 +628,11 @@ export function createGame(
 
     // Vehicle prompt: only when there is something to get into / out of.
     const promptText = cars.entry.driving ? 'Exit car'
+      : (!cars.entry.active && cars.candidate?.flipped) ? 'Push car upright'
       : (!cars.entry.active && cars.candidate) ? 'Enter car' : null
     hud.setPrompt(promptText ? (isTouch ? '' : 'F') : null, promptText ?? '')
-    touch?.setAction(promptText ? (cars.entry.driving ? 'EXIT' : 'ENTER') : null)
+    touch?.setAction(promptText
+      ? (cars.entry.driving ? 'EXIT' : cars.candidate?.flipped ? 'LIFT' : 'ENTER') : null)
     // Ear = camera: footsteps are panned from wherever the view is looking.
     camera.getWorldDirection(audDir)
     sfx.setListener(

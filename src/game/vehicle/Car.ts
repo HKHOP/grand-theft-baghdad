@@ -56,10 +56,38 @@ export class Car {
   /** Accumulated wheel roll angle (rad) for the tyre meshes. */
   wheelSpin = 0
 
+  /** Body roll (z) and pitch (x) in rad, with their angular speeds. */
   private roll = 0
   private pitch = 0
-  private leanRoll = 0
-  private leanPitch = 0
+  private rollVel = 0
+  private pitchVel = 0
+  /** Past the balance point: gravity is finishing the roll-over. */
+  private tipped = false
+  /** Seconds left of a shove that is rolling it back onto its wheels. */
+  private righting = 0
+  /** Sideways component of the last collision (−1…1) → the roll impulse. */
+  private hitSide = 0
+
+  /** True when the car is on its side or its roof: no driving, only getting out. */
+  get flipped() { return Math.abs(this.roll) > C.flipAngle }
+  /** True while someone is shoving it back upright. */
+  get rightingUp() { return this.righting > 0 }
+
+  /**
+   * Shove a flipped car back onto its wheels. It is a *try*: the shove only
+   * works if it rolls over the balance point, so it usually takes a few
+   * attempts (CONFIG.car.flipBackChance). Returns true when this one worked.
+   */
+  tryRightUp(): boolean {
+    if (!this.flipped || this.righting > 0) return false
+    if (Math.random() > C.flipBackChance) {
+      // It rocks, and settles back on the roof.
+      this.rollVel = -Math.sign(this.roll) * 1.6
+      return false
+    }
+    this.righting = C.flipBackTime
+    return true
+  }
   /** Ground height under the car this step (set in step(); read by collisions). */
   private surfaceY = 0
   /** Box the world uses to keep pedestrians out of the car (see footBox()). */
@@ -103,7 +131,7 @@ export class Car {
     colliders: readonly BoxCollider[],
     ground: GroundFn,
   ) {
-    const canDrive = this.engineOn
+    const canDrive = this.engineOn && !this.flipped && this.righting <= 0
     const throttle = canDrive ? clamp(input.throttle, -1, 1) : 0
     const steerIn = clamp(input.steer, -1, 1)
 
@@ -161,7 +189,8 @@ export class Car {
     const yawCap = (C.gripLat / Math.max(absSpeed, 3)) * (input.handbrake ? C.handbrakeYaw : 1)
     // In the air there is nothing to push against: the heading and the
     // travel direction are frozen until the wheels come back down.
-    if (!this.airborne) this.yaw += clamp(yawRate, -yawCap, yawCap) * dt
+    const yawApplied = this.airborne || this.flipped || this.righting > 0 ? 0 : clamp(yawRate, -yawCap, yawCap)
+    if (!this.airborne) this.yaw += yawApplied * dt
 
     // --- travel direction: the tyres drag the velocity back in line with ---
     // the heading. Grip is full while the slip is small, falls away past
@@ -184,6 +213,7 @@ export class Car {
     // when you are at deck level, so driving UNDER a bridge stays under it
     // (with no refY the deck always won and the car was flung up on top).
     this.surfaceY = ground(this.x, this.z, this.y)
+    const vBeforeHit = this.speed
     const hit = this.resolveCollisions(colliders)
     if (hit) {
       // Bleed speed off the wall: a straight-on hit stops the car, a graze
@@ -193,6 +223,11 @@ export class Car {
       if (wanted > 1e-6) {
         const keep = clamp(moved / wanted, 0, 1)
         this.speed *= keep * keep
+      }
+      // A sideways knock at speed trips the car over — head-on hits just stop it.
+      const knocked = Math.abs(Math.abs(vBeforeHit) - Math.abs(this.speed))
+      if (knocked > 2 && !this.tipped && this.righting <= 0) {
+        this.rollVel += -this.hitSide * knocked * C.impactRoll
       }
     }
 
@@ -226,9 +261,9 @@ export class Car {
       // climbing becomes the car's vertical speed — that is the ramp's
       // launch speed, kept for the moment the ground drops away.
       this.vy = dt > 0 ? clamp((surfaceY - this.y) / dt, -25, 25) : 0
-      this.y = surfaceY
-      this.pitch += (targetPitch - this.pitch) * k
-      this.roll += (targetRoll - this.roll) * k
+      // Rolled onto its side or its roof the body pivots up onto the panel:
+      // the car's origin (the wheel-contact plane) sits this much higher.
+      this.y = surfaceY + ((1 - Math.cos(this.roll)) / 2) * C.roofHeight
       // Leave the ground when what is a step ahead is BELOW the arc the car
       // would fly on its own (crest of a bridge ramp, a kerb, a cliff):
       // gravity alone can no longer hold it on the surface.
@@ -257,18 +292,59 @@ export class Car {
     }
     this.landSquash = Math.max(0, this.landSquash - dt * 3.4)
 
-    // Suspension feel: lean out of corners, nose down under braking.
-    const leanR = clamp(-yawRate * this.speed * 0.045, -0.075, 0.075)
-    const leanP = clamp(-throttle * 0.012 + (this.speed > 0 ? 0 : 0), -0.05, 0.05)
-    const kl = 1 - Math.exp(-6 * dt)
-    this.leanRoll += (leanR - this.leanRoll) * kl
-    this.leanPitch += (leanP - this.leanPitch) * kl
+    // --- body roll / pitch: spring to the surface, and it CAN tip over ----
+    // Lateral acceleration leans the body OUT of the corner; past tipAngle
+    // the suspension cannot hold it any more and gravity finishes the job.
+    this.updateTilt(dt, targetRoll, targetPitch, yawApplied * this.speed, throttle)
 
     // --- wheels + rig transforms ------------------------------------------
     // Rolling distance → tyre rotation (they are round, so the radius is
     // the wheel height /2 measured from the mesh: ~0.373 m).
     this.wheelSpin += (this.speed * dt) / 0.373
     this.syncRig()
+  }
+
+  /**
+   * Body roll/pitch: a spring-damper that leans the car out of corners and
+   * lets it tip right over past the balance point. `latAcc` is the cornering
+   * force (m/s²), `throttle` adds the squat/dive.
+   */
+  private updateTilt(dt: number, targetRoll: number, targetPitch: number, latAcc: number, throttle: number) {
+    if (this.righting > 0) {
+      // A shove is rolling it back over the balance point — scripted, so it
+      // cannot stall halfway up.
+      this.righting = Math.max(0, this.righting - dt)
+      const dir = Math.sign(this.roll) || 1
+      const rate = Math.PI / Math.max(C.flipBackTime, 0.1)
+      this.roll -= dir * rate * dt
+      this.rollVel = 0
+      if (Math.abs(this.roll) <= C.tipAngle * 0.5) {
+        this.roll = dir * C.tipAngle * 0.5
+        this.tipped = false
+      }
+      return
+    }
+    if (this.tipped) {
+      // Past the balance point: gravity pulls it the rest of the way over and
+      // it settles on its roof.
+      const dir = Math.sign(this.roll) || 1
+      this.rollVel += dir * C.flipGravity * dt
+      this.rollVel *= 1 - Math.min(1, C.flipDamp * dt)
+      this.roll += this.rollVel * dt
+      if (Math.abs(this.roll) >= Math.PI) {
+        this.roll = dir * Math.PI
+        this.rollVel = 0
+      }
+      this.pitch += (targetPitch * 0.5 - this.pitch) * (1 - Math.exp(-4 * dt))
+      return
+    }
+    const tR = targetRoll + clamp(latAcc * C.rollGain, -C.rollMax, C.rollMax)
+    const tP = targetPitch - throttle * C.rollGain * 0.5
+    this.rollVel += ((tR - this.roll) * C.rollSpring - this.rollVel * C.rollDamp) * dt
+    this.pitchVel += ((tP - this.pitch) * C.rollSpring - this.pitchVel * C.rollDamp) * dt
+    this.roll += this.rollVel * dt
+    this.pitch += this.pitchVel * dt
+    if (Math.abs(this.roll) > C.tipAngle) this.tipped = true
   }
 
   /** Directly set the lamp levels (adopting a host snapshot on a client). */
@@ -278,6 +354,13 @@ export class Car {
   }
   /** Brake-lamp level 0…1, for the network snapshot. */
   get brakeLamps() { return this.brakeLevel }
+  /** Body roll (rad) — for the network snapshot. */
+  get rollAngle() { return this.roll }
+  /** Adopt a host's roll (client side): keeps a flipped car flipped for everyone. */
+  setRoll(r: number) {
+    this.roll = r
+    this.tipped = Math.abs(r) > C.tipAngle
+  }
   /** Current slip angle in rad (0 = gripping, ± = sliding sideways). */
   get slipAngle() { return angleDelta(this.travelYaw, this.yaw) }
 
@@ -294,7 +377,7 @@ export class Car {
     for (const m of r.lights.head) m.emissiveIntensity = head
     r.root.position.set(this.x, this.y, this.z)
     r.root.rotation.set(0, this.yaw, 0)
-    r.tilt.rotation.set(-this.pitch - this.leanPitch, 0, this.roll + this.leanRoll)
+    r.tilt.rotation.set(-this.pitch, 0, this.roll)
     // Landing: the suspension eats the hit (the body dips, then springs back).
     r.tilt.position.y = -this.landSquash * 0.14
     r.door.rotation.y = C.anchors.doorOpen * this.doorOpen
@@ -357,6 +440,9 @@ export class Car {
       }
       if (worst <= 1e-4) break
       touched = true
+      // Which side took the hit, in the car's own frame (+ = the push came
+      // along its right axis). A sideways knock is what rolls it over.
+      this.hitSide = nx * c - nz * s
       this.x += nx * worst
       this.z += nz * worst
       // Kill the velocity component into the wall (so it slides along it).

@@ -444,6 +444,79 @@ console.log('\n2c. ramps / bridge decks (momentum must survive, and it can fly)'
 }
 
 // =========================================================================
+// 2d. ROLLOVER: it can flip, and a shove puts it back on its wheels
+// =========================================================================
+console.log('\n2d. rollover')
+{
+  const DT = 1 / 60
+  const flat = () => 0
+  const mk = () => new Car(mockRig())
+
+  // Hard cornering at the grip limit must NOT flip it (lean only).
+  const corner = mk()
+  corner.placeAt(0, 0, 0, flat)
+  corner.engineOn = true
+  corner.speed = 25
+  let peakRoll = 0
+  for (let i = 0; i < 60 * 3; i++) {
+    corner.step(DT, { throttle: 0, steer: 1, handbrake: false }, [], flat)
+    peakRoll = Math.max(peakRoll, Math.abs(corner.roll))
+  }
+  check('a hard corner leans but does not flip', !corner.flipped && peakRoll < CONFIG.car.tipAngle,
+    `peak lean ${fmt((peakRoll * 180) / Math.PI, 1)}° (tip at ${fmt((CONFIG.car.tipAngle * 180) / Math.PI, 0)}°)`)
+
+  // A sideways hit at speed trips it over.
+  const hitCar = mk()
+  hitCar.placeAt(0, 0, 0, flat)
+  hitCar.engineOn = true
+  hitCar.speed = 26
+  // Wall clipping the car's right side, 12 m ahead.
+  const kerb = { minX: 0.55, maxX: 4, minZ: 12, maxZ: 16, height: 1.4, base: 0 }
+  for (let i = 0; i < 60 * 3 && !hitCar.flipped; i++) {
+    hitCar.step(DT, { throttle: 1, steer: 0, handbrake: false }, [kerb], flat)
+  }
+  check('a sideways hit at speed flips the car over', hitCar.flipped,
+    `rolled ${fmt((Math.abs(hitCar.roll) * 180) / Math.PI, 0)}°`)
+
+  // Upside down: the throttle does nothing, and the body sits on its roof.
+  const beforeSpeed = hitCar.speed
+  for (let i = 0; i < 120; i++) hitCar.step(DT, { throttle: 1, steer: 0, handbrake: false }, [], flat)
+  check('a car on its roof cannot be driven', Math.abs(hitCar.speed) < 1e-6,
+    `speed ${fmt(beforeSpeed * 3.6, 0)} → ${fmt(hitCar.speed * 3.6, 0)} km/h`)
+  check('the flipped body rides on its roof', Math.abs(hitCar.y - CONFIG.car.roofHeight) < 0.25,
+    `y=${fmt(hitCar.y, 2)} m (roof height ${CONFIG.car.roofHeight})`)
+
+  // Shoving it: usually takes more than one go, and it succeeds in the end.
+  let tries = 0
+  let ok = false
+  while (tries < 40 && !ok) { tries++; ok = hitCar.tryRightUp() }
+  check('it takes a shove (often more than one) to right it', ok && tries >= 1,
+    `${tries} tr(ies) at ${CONFIG.car.flipBackChance * 100}% each`)
+  for (let i = 0; i < 90; i++) hitCar.step(DT, { throttle: 0, steer: 0, handbrake: false }, [], flat)
+  check('the shove puts it back on its wheels', !hitCar.flipped && Math.abs(hitCar.roll) < 0.1,
+    `roll ${fmt((hitCar.roll * 180) / Math.PI, 1)}°`)
+  for (let i = 0; i < 120; i++) hitCar.step(DT, { throttle: 1, steer: 0, handbrake: false }, [], flat)
+  check('...and it drives again', hitCar.speed > 8, `${fmt(hitCar.speed * 3.6, 0)} km/h after 2 s`)
+
+  // Failed shoves rock it back onto the roof instead of half-righting it.
+  const stuck = mk()
+  stuck.placeAt(0, 0, 0, flat)
+  stuck.engineOn = true
+  stuck.speed = 26
+  for (let i = 0; i < 60 * 3 && !stuck.flipped; i++) {
+    stuck.step(DT, { throttle: 1, steer: 0, handbrake: false }, [kerb], flat)
+  }
+  // Force a failed attempt (Math.random high), then let it settle.
+  const rnd = Math.random
+  Math.random = () => 0.99
+  const failed = stuck.tryRightUp()
+  Math.random = rnd
+  for (let i = 0; i < 120; i++) stuck.step(DT, { throttle: 0, steer: 0, handbrake: false }, [], flat)
+  check('a failed shove leaves it on its roof', !failed && stuck.flipped,
+    `roll ${fmt((Math.abs(stuck.roll) * 180) / Math.PI, 0)}°`)
+}
+
+// =========================================================================
 // 3. ENTER SEQUENCE
 // =========================================================================
 console.log('\n3. get-in choreography (real CarEntry + real Character)')
@@ -574,7 +647,7 @@ let glbBuilt = null
   const file = fs.readFileSync(path.join(root, 'src/game/assets/car/charger.glb'))
   const ab = file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength)
   const gltf = await new Promise((res, rej) => new GLTFLoader().parse(ab, '', res, rej))
-  const built = buildCarRig(gltf.scene)
+  const built = buildCarRig(gltf.scene, CONFIG.car.models.charger)
   glbBuilt = built
   const rig = built.rig
   rig.root.updateMatrixWorld(true)
@@ -696,7 +769,7 @@ console.log('\n5. lamps (brake lights live, headlights wired but off)')
   // Per-car materials: a cloned car must get its OWN lamp materials, or
   // one car's brake lights would light up every other car's too.
   const root2 = rig.root.clone(true)
-  const lights2 = cloneCarLights(root2)
+  const lights2 = cloneCarLights(root2, CONFIG.car.models.charger)
   check('a cloned car gets its own lamp materials',
     lights2.brake.length === brakeM.length && lights2.brake.every((m, i) => m !== brakeM[i]),
     `${lights2.brake.length} private copies`)

@@ -25,6 +25,9 @@ export interface DriveKeys {
 
 const C = CONFIG.car
 
+/** What pressing Interact actually did (the HUD narrates it). */
+export type InteractResult = 'none' | 'enter' | 'exit' | 'shove-ok' | 'shove-fail'
+
 /**
  * Owns every vehicle in the world plus the local player's enter/exit
  * choreography. One shared GLB, one car per CONFIG.car.spawns entry.
@@ -52,7 +55,7 @@ export class Cars {
     if (this.loaded) return
     this.loaded = true
     const rigs: CarRig[] = []
-    for (let i = 0; i < C.spawns.length; i++) rigs.push(await createCarModel())
+    for (let i = 0; i < C.spawns.length; i++) rigs.push(await createCarModel(C.spawns[i].model))
     for (let i = 0; i < C.spawns.length; i++) {
       const s = C.spawns[i]
       const car = new Car(rigs[i])
@@ -79,19 +82,24 @@ export class Cars {
   }
 
   /** Interact pressed: get in the nearest car, or get out of the one we're in. */
-  tryInteract(char: Character, playerId = 'host') {
-    if (this.remote) return false // the host owns the cars in a room
+  tryInteract(char: Character, playerId = 'host'): InteractResult {
+    if (this.remote) return 'none' // the host owns the cars in a room
     if (this.entry.driving && this.driving) {
       this.entry.startExit({ car: this.driving, char, scene: this.env.scene, ground: this.env.ground })
-      return true
+      return 'exit'
     }
-    if (this.entry.active) return false // mid-sequence: ignore
+    if (this.entry.active) return 'none' // mid-sequence: ignore
     const car = this.nearest(char.position.x, char.position.z)
-    if (!car) return false
+    if (!car) return 'none'
+    if (car.flipped || car.rightingUp) {
+      // On its roof: you cannot get in — you shove it. A shove is a TRY: it
+      // only works if the car rolls over the balance point.
+      return car.tryRightUp() ? 'shove-ok' : 'shove-fail'
+    }
     this.driving = car
     this.driverId = playerId
     this.entry.startEnter({ car, char, scene: this.env.scene, ground: this.env.ground })
-    return true
+    return 'enter'
   }
 
   /** Host → clients: every car's authoritative state for a snapshot. */
@@ -101,6 +109,7 @@ export class Cars {
       x: car.x, y: car.y, z: car.z, yaw: car.yaw,
       speed: car.speed, steer: car.steerAngle,
       door: car.doorOpen, engine: car.engineOn,
+      brake: car.brakeLamps, head: car.headlights, roll: car.rollAngle,
       driver: car === this.driving ? this.driverId : '',
     }))
   }
@@ -121,6 +130,8 @@ export class Cars {
       car.x = s.x; car.y = s.y; car.z = s.z; car.yaw = s.yaw
       car.speed = s.speed; car.steerAngle = s.steer
       car.doorOpen = s.door; car.engineOn = s.engine
+      car.setLampLevels(s.brake, s.head)
+      car.setRoll(s.roll)
       car.syncRig()
     }
   }

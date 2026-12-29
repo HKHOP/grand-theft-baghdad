@@ -1,4 +1,86 @@
 /** All tuning in one place — change feel/perf/network without hunting code. */
+/** One car model: how its GLB is normalised, which nodes move, its anchors. */
+export interface CarModelDef {
+  glb: string
+  /** raw → game frame: normalised = scale · rotY(rotY) · raw + offset */
+  norm: { rotY: number; scale: number; x: number; y: number; z: number }
+  /** GLB node names of the articulated parts (null when the model has none). */
+  parts: { body: string | null; door: string | null; steer: string | null; wheels: [string, string, string, string] | null }
+  seat: { x: number; y: number; z: number }
+  doorHinge: { x: number; z: number } | null
+  doorOpen: number
+  steer: { x: number; y: number; z: number }
+  steerAxis: [number, number, number]
+  steerRim: number
+  gripL: number
+  gripR: number
+  starter: { x: number; y: number; z: number }
+  /** GLB material names of the lamp lenses. */
+  lamps: { brake: string[]; head: string[] }
+}
+
+// Dodge Charger SRT Hellcat — the reference car, measured off its GLB.
+const CHARGER: CarModelDef = {
+  glb: 'charger',
+  norm: { rotY: 0, scale: 1, x: 0, y: 0, z: 0 },
+  parts: {
+    body: 'body', door: 'door_lf', steer: 'steering',
+    wheels: ['wheel_lf', 'wheel_rf', 'wheel_lr', 'wheel_rr'],
+  },
+  seat: { x: 0.39, y: -0.02, z: -0.03 },
+  doorHinge: { x: 0.85, z: 0.86 },
+  doorOpen: -1.05,
+  steer: { x: 0.386, y: 0.903, z: 0.313 },
+  steerAxis: [0.001, -0.388, 0.922],
+  steerRim: 0.173,
+  gripL: 24,
+  gripR: 156,
+  starter: { x: 0.175, y: 0.817, z: 0.453 },
+  lamps: {
+    brake: ['tailred', 'tailred.003', 'light1', 'red_80_percent_alpha'],
+    head: ['Headlight_Reflector', 'light'],
+  },
+}
+
+// Police cruiser (Crown Vic). A 6.7 m skinned rig sitting 0.44 m off its own
+// centreline: normalised to 5.36 m and re-centred. Its wheels are bones of
+// that rig and it has no separate door or steering wheel node, so those
+// animations are skipped. Anchors come from the reference cabin proportions.
+const POLICE: CarModelDef = {
+  glb: 'police',
+  norm: { rotY: 0, scale: 0.8, x: 0.344, y: -0.02, z: -0.06 },
+  parts: { body: null, door: null, steer: null, wheels: null },
+  seat: { x: 0.37, y: -0.02, z: -0.05 },
+  doorHinge: null,
+  doorOpen: -1.05,
+  steer: { x: 0.37, y: 0.9, z: 0.27 },
+  steerAxis: [0, -0.388, 0.922],
+  steerRim: 0.17,
+  gripL: 24,
+  gripR: 156,
+  starter: { x: 0.17, y: 0.82, z: 0.4 },
+  lamps: { brake: ['brake', 'light', 'tail'], head: ['headlight', 'light', 'Headlight'] },
+}
+
+// Kia Tasman pickup. Its length runs along −X in the raw file (front at
+// x = −1.50), so it needs a quarter turn; the wheel is on the other side of
+// the cabin from the Charger's.
+const KIA: CarModelDef = {
+  glb: 'kia',
+  norm: { rotY: Math.PI / 2, scale: 1, x: 0, y: -0.05, z: -0.205 },
+  parts: { body: null, door: null, steer: null, wheels: null },
+  seat: { x: -0.4, y: -0.02, z: -0.03 },
+  doorHinge: null,
+  doorOpen: -1.05,
+  steer: { x: -0.4, y: 1.23, z: 0.295 },
+  steerAxis: [0, -0.388, 0.922],
+  steerRim: 0.175,
+  gripL: 24,
+  gripR: 156,
+  starter: { x: -0.2, y: 1.0, z: 0.42 },
+  lamps: { brake: ['brake', 'tail'], head: ['headlight', 'lamp', 'Light'] },
+}
+
 export const CONFIG = {
   world: {
     // Real-scale Baghdad: 39 km × 39 km in true metres (1 unit = 1 m),
@@ -131,25 +213,17 @@ export const CONFIG = {
       handToWheel: 0.42, // hand returns to the rim
       handOff: 0.28, // exit: hands back to the lap
     },
-    // --- rig anchors (car-local metres, measured from the GLB) ----------
-    anchors: {
-      // Driver sits here: the character RIG ROOT is parented to this point
-      // (so y is negative — the root is at the pelvis when seated).
-      seat: { x: 0.39, y: -0.02, z: -0.03 },
-      // Left-front door hinge (front edge, vertical axis → rotation.y).
-      doorHinge: { x: 0.85, z: 0.86 },
-      doorOpen: -1.05, // rad; negative = swings OUT on the left-hand door
-      // Steering wheel: centre, rotation axis (unit) and rim radius.
-      steer: { x: 0.386, y: 0.903, z: 0.313 },
-      steerAxis: [0.001, -0.388, 0.922],
-      steerRim: 0.173,
-      // WHERE the hands grip the rim (degrees in the wheel plane, 0 = the
-      // 9 o'clock side / car-left, 90 = straight up): relaxed 10-and-2.
-      gripL: 24,
-      gripR: 156,
-      // The red START/STOP button on the dash, right of the column.
-      starter: { x: 0.175, y: 0.817, z: 0.453 },
+    // --- the garage --------------------------------------------------------
+    // One entry per car MODEL. `norm` maps the raw GLB into the game frame
+    // (+Z forward, +X left, +Y up, origin on the ground between the wheels);
+    // every anchor is in that normalised frame, measured from the mesh.
+    models: {
+      charger: CHARGER,
+      police: POLICE,
+      kia: KIA,
     },
+    // Shortcut for the paths that only care about the reference car.
+    anchors: CHARGER,
     // --- driving feel (GTA-style arcade) ----------------------------------
     // The car has a HEADING (where the nose points) and a TRAVEL direction
     // (where it is actually going). They are only equal when the tyres are
@@ -180,6 +254,21 @@ export const CONFIG = {
     powerGrip: 0.72, // grip at full throttle (power slide out of a corner)
     slipDrag: 5.0, // m/s² scrubbed off while travelling sideways
     handbrake: 8.0, // m/s² of braking when Space is held (light: it is for sliding)
+    // --- tipping over / being shoved back onto its wheels -------------------
+    rollSpring: 120, // rad/s²·rad — how hard the suspension holds it upright
+    rollDamp: 10, // 1/s
+    rollGain: 0.0045, // rad of lean per m/s² of cornering force (≈5° at the limit)
+    rollMax: 0.12, // rad of steady cornering lean (never enough to flip alone)
+    tipAngle: 0.75, // rad (~43°) past which it is GOING over
+    flipGravity: 9, // rad/s² once it is past the balance point
+    flipDamp: 1.6, // 1/s
+    flipAngle: 1.6, // rad — on its side/roof from here: no driving, get out
+    impactRoll: 1.6, // rad/s of roll per m/s lost in a SIDEWAYS hit
+    roofHeight: 1.49, // m the roof sits above the origin when it is inverted
+    // Getting it back: a shove only works if it rolls over the balance
+    // point, so it usually takes a few goes.
+    flipBackChance: 0.45, // chance one shove puts it back on its wheels
+    flipBackTime: 0.8, // s that shove takes to roll it over
     // --- vertical: ramps, crests, air time ---------------------------------
     gravity: -22, // m/s² once the wheels leave the road
     airGap: 0.05, // the ballistic arc must beat the surface by this to take off
@@ -208,7 +297,11 @@ export const CONFIG = {
     camEye: 1.15,
     // Where each parked car starts (world x,z + heading). Near spawn so the
     // Hellcat is the first thing you find.
-    spawns: [{ x: 16.5, z: 55, yaw: Math.PI * 0.92 }],
+    spawns: [
+      { model: 'charger', x: 16.5, z: 55, yaw: Math.PI * 0.92 },
+      { model: 'police', x: 22.5, z: 58.5, yaw: Math.PI * 0.98 },
+      { model: 'kia', x: 11.5, z: 59.5, yaw: Math.PI * 1.06 },
+    ],
   },
   hud: {
     radarRange: 110, // metres from the player to the radar edge (real-scale blocks)
