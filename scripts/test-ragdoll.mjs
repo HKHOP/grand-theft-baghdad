@@ -105,11 +105,14 @@ console.log('\n1. R-key ragdoll: falls, lands, keeps tone, gets up')
   const p = ch.position
   check('stands up on the ground', ch.grounded && Math.abs(p.y - flat(p.x, p.z)) < 0.35,
     `y=${fmt(p.y)}`)
+  // the get-up plays first, then the walk controller takes over again
+  for (let i = 0; i < 60 * 2 && ch.gettingUp; i++) ch.step(DT, wish, false, false)
+  const x0 = ch.position.x
   wish.set(1, 0, 0)
   for (let i = 0; i < 60; i++) ch.step(DT, wish, false, false)
   wish.set(0, 0, 0)
-  check('walks again after the ragdoll', Math.abs(ch.position.x) > 0.5,
-    `moved ${fmt(ch.position.x)} m in 1 s`)
+  check('walks again after the ragdoll', Math.abs(ch.position.x - x0) > 0.5,
+    `moved ${fmt(Math.abs(ch.position.x - x0))} m in 1 s`)
 }
 
 // =========================================================================
@@ -312,7 +315,7 @@ console.log('\n8. high falls ragdoll automatically (GTA-style brace)')
       const handsY = (r.pos[RB.handL].y + r.pos[RB.handR].y) / 2
       if (handsY < headY - 0.05) braced = true
       peakDown = Math.max(peakDown, -Math.min(...r.vel.map((v) => v.y)))
-    } else if (ragdolledInAir && i > 10) {
+    } else if (ragdolledInAir && i > 10 && !ch.gettingUp) {
       break
     }
   }
@@ -341,6 +344,48 @@ console.log('\n8. high falls ragdoll automatically (GTA-style brace)')
     if (small.ragdolling) smallRag = true
   }
   check('a 1.5 m step-down does not ragdoll', !smallRag)
+}
+
+// =========================================================================
+console.log('\n9. the get-up is a tween (no snap back to standing)')
+// =========================================================================
+{
+  const ch = mkChar()
+  ch.goRagdoll(1.8, 0, 1.2)
+  // run until the ragdoll has settled and the get-up starts
+  let guard = 0
+  while (ch.ragdolling && guard++ < 60 * 6) ch.step(DT, wish, false, false)
+  check('the get-up begins when the ragdoll ends', ch.gettingUp)
+
+  const wq = (o) => o.getWorldQuaternion(new THREE.Quaternion())
+  let prevQ = ch.group.quaternion.clone()
+  let worstRoot = 0, worstJoint = 0, frames = 0
+  let prevJoints = ch.rigBonesProbe ? null : null
+  const bones = ['legL', 'spine', 'armL', 'shinL']
+  const prevLocal = bones.map((n) => ch.rig[n].quaternion.clone())
+  let startY = ch.group.position.y
+  let peakHip = 0
+  for (let i = 0; i < 60 * 3 && ch.gettingUp; i++) {
+    ch.step(DT, wish, false, false)
+    frames++
+    const dq = ch.group.quaternion.angleTo(prevQ) * 180 / Math.PI
+    worstRoot = Math.max(worstRoot, dq)
+    prevQ.copy(ch.group.quaternion)
+    bones.forEach((n, k) => {
+      const a = ch.rig[n].quaternion.angleTo(prevLocal[k]) * 180 / Math.PI
+      worstJoint = Math.max(worstJoint, a)
+      prevLocal[k].copy(ch.rig[n].quaternion)
+    })
+    // hip height above the ground: should rise through the get-up
+    peakHip = Math.max(peakHip, ch.rig.hips.getWorldPosition(new THREE.Vector3()).y)
+  }
+  console.log(`       get-up took ${fmt(frames * DT)} s, worst root step ${fmt(worstRoot, 1)}°, worst joint step ${fmt(worstJoint, 1)}°, peak hip ${fmt(peakHip)} m`)
+  check('the get-up plays over time (not instant)', frames > 40, `${frames} frames`)
+  check('the root tween is smooth (no single-frame flip)', worstRoot < 25, `${fmt(worstRoot, 1)}° / frame`)
+  check('the joints tween smoothly', worstJoint < 25, `${fmt(worstJoint, 1)}° / frame`)
+  check('the body rises back to standing height', peakHip > 0.55, `${fmt(peakHip)} m`)
+  check('standing again afterwards', !ch.gettingUp && ch.grounded && Math.abs(ch.position.y) < 0.1,
+    `y=${fmt(ch.position.y)}`)
 }
 
 console.log(failures === 0 ? '\nALL RAGDOLL CHECKS PASSED' : `\n${failures} RAGDOLL CHECK(S) FAILED`)

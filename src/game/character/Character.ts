@@ -4,6 +4,7 @@ import { buildCharacter, type CharacterRig } from './buildCharacter'
 import { buildBodySegments, findWorstPenetration, type BodySegment } from './bodyCollision'
 import { applySeatPose, makeSeatRig, type SeatPoseParams, type SeatRig } from './seatPose'
 import { Ragdoll } from './ragdoll'
+import { applyGetUpPose, sampleGetUp } from './getUpPose'
 import type { BoxCollider } from '../world/types'
 
 export interface NetworkPose {
@@ -40,6 +41,7 @@ const _grabR = new THREE.Vector3()
 const _q1 = new THREE.Quaternion()
 const _q2 = new THREE.Quaternion()
 const _getUpQ = new THREE.Quaternion()
+const _getUpMix = new THREE.Quaternion()
 const _sa = new THREE.Vector3()
 const _sb = new THREE.Vector3()
 const _midA = new THREE.Vector3()
@@ -58,6 +60,9 @@ interface MantleState {
 
 const clamp = THREE.MathUtils.clamp
 const damp = (dt: number, rate: number) => 1 - Math.exp(-rate * dt)
+const UP_AXIS = new THREE.Vector3(0, 1, 0)
+const smooth01 = (x: number) => x * x * (3 - 2 * x)
+const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x)
 
 function angleDelta(a: number, b: number) {
   let d = (b - a) % (Math.PI * 2)
@@ -137,8 +142,15 @@ export class Character {
   private ragCooldown = 0
   /** Local joint rotations frozen when the ragdoll lets go, for the get-up blend. */
   private ragPose = new Map<string, THREE.Quaternion>()
-  /** 1 → 0 while blending from the ragdoll pose back into the animation. */
-  private standBlend = 0
+  /** Get-up animation clock (−1 = not getting up). */
+  private getUpT = -1
+  private getUpDur = 0
+  private getUpStartPos = new THREE.Vector3()
+  private getUpStartQ = new THREE.Quaternion()
+  private getUpEndPos = new THREE.Vector3()
+  private getUpEndQ = new THREE.Quaternion()
+  /** Animated pose each frame of the get-up, for the cross-fade out. */
+  private getUpAnimQ = new Map<string, THREE.Quaternion>()
   private airTime = 0
   private footDiffL = 0 // smoothed ground-height diff under each foot
   private footDiffR = 0
@@ -277,13 +289,16 @@ export class Character {
     this.rag = null
     this.ragManual = false
     this.ragPose.clear()
-    this.standBlend = 0
+    this.getUpT = -1
+    this.getUpAnimQ.clear()
     this.airPeakY = this.group.position.y
     this.ragCooldown = 0
   }
 
   /** True while the body is being simulated as a ragdoll. */
   get ragdolling(): boolean { return this.rag !== null }
+  /** True while the scripted get-up animation is playing. */
+  get gettingUp(): boolean { return this.getUpT >= 0 }
 
   /**
    * R: toggle the ragdoll. First press throws the body (and holds it down
@@ -311,7 +326,7 @@ export class Character {
     this.swimming = false
     this.grounded = false
     this.knockT = 0
-    this.standBlend = 0
+    this.getUpT = -1
     this.ragPose.clear()
     this.velocity.set(vx, vy, vz)
     this.rag.start(this.rig, this.velocity)
@@ -330,32 +345,107 @@ export class Character {
     if (r.canGetUp && !this.ragManual) this.endRagdoll()
   }
 
-  /** Stand the body back up where the ragdoll came to rest. */
+  /**
+   * Start the get-up: freeze the ragdoll's pose, work out where the body
+   * will stand, and hand over to the get-up tween (see stepGetUp).
+   */
   private endRagdoll() {
     const r = this.rag!
-    // Freeze the ragdoll's joint rotations for the get-up blend.
+    // Freeze the ragdoll's joint rotations (the get-up morphs out of these).
     this.ragPose.clear()
     for (const o of this.rigBones()) this.ragPose.set(o.uuid, o.quaternion.clone())
 
     const p = r.center
     const gy = this.ground(p.x, p.z, p.y)
-    this.group.quaternion.identity()
-    this.group.position.set(p.x, gy, p.z)
-    this.group.rotation.set(0, this.yaw, 0)
-    // Clean slate so the walk animation starts from rest, not from leftovers.
-    for (const o of this.rigBones()) o.rotation.set(0, 0, 0)
+    // Where the body was pointing: the pelvis' lateral axis projected flat.
+    const xAxis = new THREE.Vector3(1, 0, 0).applyQuaternion(this.group.quaternion)
+    xAxis.y = 0
+    if (xAxis.lengthSq() < 1e-4) xAxis.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw))
+    xAxis.normalize()
+    this.yaw = Math.atan2(-xAxis.z, xAxis.x)
+
+    this.getUpStartPos.copy(this.group.position)
+    this.getUpStartQ.copy(this.group.quaternion)
+    this.getUpEndPos.set(p.x, gy, p.z)
+    this.getUpEndQ.setFromAxisAngle(UP_AXIS, this.yaw)
+    this.getUpDur = CONFIG.ragdoll.getUpTime
+    this.getUpT = 0
+
     this.velocity.set(0, 0, 0)
     this.speed = 0
-    this.grounded = true
-    this.landT = 0.2 // a small landing crouch as he pushes himself up
-    this.landStrength = 0.35
-    this.landSmooth = 0
-    this.standBlend = 1
+    this.airPeakY = gy
     r.stop()
     this.rag = null
     this.ragManual = false
-    this.ragCooldown = 0.3
-    this.airPeakY = gy
+    this.ragCooldown = 0.35
+  }
+
+  /**
+   * The get-up: tween the root from the lying transform to standing, play the
+   * procedural get-up sequence (hands → sit → knee → crouch → stand), and
+   * cross-fade from the frozen ragdoll pose in and the walk pose out.
+   */
+  private stepGetUp(dt: number) {
+    const R = CONFIG.ragdoll
+    this.getUpT += dt
+    const u = clamp(this.getUpT / Math.max(0.05, this.getUpDur), 0, 1)
+
+    // Root: pivot up on the spot, then rise (rotation leads the rise).
+    const er = smooth01(clamp01(u / 0.82))
+    const ep = smooth01(clamp01((u - 0.04) / 0.96))
+    this.group.quaternion.copy(this.getUpStartQ).slerp(this.getUpEndQ, er)
+    this.group.position.lerpVectors(this.getUpStartPos, this.getUpEndPos, ep)
+    this.velocity.set(0, 0, 0)
+    this.speed = 0
+    this.grounded = true
+
+    // Clean slate → base animation → get-up override.
+    for (const o of this.rigBones()) o.rotation.set(0, 0, 0)
+    this.animate(dt)
+    this.applyGetUpPose(u)
+
+    if (this.getUpT >= this.getUpDur) {
+      this.getUpT = -1
+      this.group.position.copy(this.getUpEndPos)
+      this.group.quaternion.copy(this.getUpEndQ)
+      this.group.rotation.set(0, this.yaw, 0)
+      this.ragPose.clear()
+      this.getUpAnimQ.clear()
+      this.landT = 99
+      this.landStrength = 0
+      this.landSmooth = 0
+    }
+  }
+
+  /** Write the get-up pose, blended from the ragdoll and into the animation. */
+  private applyGetUpPose(u: number) {
+    const R = CONFIG.ragdoll
+    const bones = this.rigBones()
+    // Remember the animation pose (cross-fade target).
+    for (const o of bones) {
+      let q = this.getUpAnimQ.get(o.uuid)
+      if (!q) { q = new THREE.Quaternion(); this.getUpAnimQ.set(o.uuid, q) }
+      q.setFromEuler(o.rotation)
+    }
+    applyGetUpPose(this.rig, sampleGetUp(u))
+    const blendIn = clamp01(this.getUpT / Math.max(0.01, R.getUpBlendIn))
+    const tOut = this.getUpDur - R.getUpBlendOut
+    const blendOut = clamp01((this.getUpT - tOut) / Math.max(0.01, R.getUpBlendOut))
+    for (const o of bones) {
+      _getUpQ.setFromEuler(o.rotation) // the get-up pose
+      const rag = this.ragPose.get(o.uuid)
+      if (rag && blendIn < 1) {
+        // slerp(ragdoll → get-up). Uses a separate temp so the target is
+        // not overwritten by the copy.
+        _getUpMix.copy(rag).slerp(_getUpQ, blendIn)
+        _getUpQ.copy(_getUpMix)
+      }
+      if (blendOut > 0) {
+        const anim = this.getUpAnimQ.get(o.uuid)
+        if (anim) _getUpQ.slerp(anim, blendOut)
+      }
+      o.quaternion.copy(_getUpQ)
+    }
   }
 
   /** Joints the ragdoll writes and the get-up blend has to mix. */
@@ -404,6 +494,11 @@ export class Character {
     // Ragdoll owns the body: simulate the skeleton, no walk controller.
     if (this.rag) {
       this.stepRagdoll(dt)
+      return
+    }
+    // Getting up off the ground after a ragdoll (scripted, no input).
+    if (this.getUpT >= 0) {
+      this.stepGetUp(dt)
       return
     }
     const pos = this.group.position
@@ -1025,9 +1120,6 @@ export class Character {
     const grounded = groundedOverride ?? this.grounded
     const r = this.rig
     const pos = this.group.position
-    // During the get-up blend the pose is rebuilt from rest every frame so
-    // the ragdoll's leftover Euler axes cannot leak into the walk pose.
-    if (this.standBlend > 0) for (const o of this.rigBones()) o.rotation.set(0, 0, 0)
     this.time += dt
     const t = this.time
     // Walk <-> run gait blend: 0 = walk cycle, 1 = full run cycle.
@@ -1763,20 +1855,6 @@ export class Character {
       applySeatPose(r, this.seatParams, this.seatRig)
     }
 
-    // --- getting up after a ragdoll ----------------------------------------
-    // Mix the last ragdoll pose into the animation, 1 → 0 (GTA's get-up beat).
-    if (this.standBlend > 0) {
-      const s = 1 - this.standBlend
-      for (const o of this.rigBones()) {
-        const rag = this.ragPose.get(o.uuid)
-        if (!rag) continue
-        _getUpQ.setFromEuler(o.rotation)
-        rag.slerp(_getUpQ, s)
-        o.quaternion.copy(rag)
-      }
-      this.standBlend = Math.max(0, this.standBlend - dt / CONFIG.ragdoll.standTime)
-      if (this.standBlend === 0) this.ragPose.clear()
-    }
   }
 
   /**

@@ -371,7 +371,9 @@ export const CONFIG = {
     stillTime: 0.4, // s lying still before getting back up
     sleepTime: 0.5, // s lying still before the body stops simulating (no drift)
     maxTime: 6, // s: forced get-up after this long
-    standTime: 0.5, // s to blend from the ragdoll pose back into the animation
+    getUpTime: 1.45, // s for the whole get-up (hands → sit → knee → crouch → stand)
+    getUpBlendIn: 0.32, // s morphing out of the frozen ragdoll pose
+    getUpBlendOut: 0.28, // s cross-fading into the walk animation
     knockThreshold: 2.5, // m/s impact (car hits etc.) that triggers a ragdoll
   },
   hud: {
