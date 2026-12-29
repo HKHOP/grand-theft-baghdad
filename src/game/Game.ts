@@ -137,7 +137,7 @@ export function createGame(
   // --- Vehicles ---------------------------------------------------------
   // One shared Hellcat GLB, one car per CONFIG.car.spawns entry. Loading is
   // async (and already warm from preloadWorld) so the world paints first.
-  const cars = new Cars({ scene, colliders, ground })
+  const cars = new Cars({ scene, colliders, ground, surface: world.surfaceKindAt })
   void cars.load()
   const carCam = new CarCamera()
   /** World point the camera/HUD/streamer follow: the car we're in, else us. */
@@ -529,6 +529,8 @@ export function createGame(
         p.char.step(dt, wish, p.input.run, p.input.jump, p.input.jumpHeld)
         p.input.jump = false // edge-triggered: consume once
       }
+      // A moving car shoves remote players out of its way too.
+      for (const p of peers.values()) if (!p.seated) cars.knockCharacter(p.char)
       snapTimer += dt
       if (snapTimer >= 1 / CONFIG.network.snapshotRate) {
         snapTimer = 0
@@ -629,7 +631,7 @@ export function createGame(
     // Vehicle prompt: only when there is something to get into / out of.
     const promptText = cars.entry.driving ? 'Exit car'
       : (!cars.entry.active && cars.candidate?.flipped) ? 'Push car upright'
-      : (!cars.entry.active && cars.candidate) ? 'Enter car' : null
+      : (!cars.entry.active && cars.candidate) ? `Enter ${cars.candidate.type.label.toLowerCase()}` : null
     hud.setPrompt(promptText ? (isTouch ? '' : 'F') : null, promptText ?? '')
     touch?.setAction(promptText
       ? (cars.entry.driving ? 'EXIT' : cars.candidate?.flipped ? 'LIFT' : 'ENTER') : null)
@@ -650,6 +652,8 @@ export function createGame(
       yaw: cars.seated ? carCam.yaw : local.yaw,
       camYaw: cars.seated ? carCam.yaw : cam.yaw,
       kmh,
+      gear: cars.driveInfo.gear,
+      rpm: cars.driveInfo.rpm,
       peers: blipBuf,
     })
 

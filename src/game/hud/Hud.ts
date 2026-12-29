@@ -30,6 +30,9 @@ export interface HudFrame {
   camYaw: number
   /** Horizontal speed in km/h. */
   kmh: number
+  /** Current gear (0 = reverse, 0 also when on foot) and rpm fraction 0….1. */
+  gear?: number
+  rpm?: number
   peers: HudPeerBlip[]
 }
 
@@ -57,6 +60,9 @@ const toParts = (p: MsgPart | MsgPart[]): MsgPart[] => (Array.isArray(p) ? p : [
 export class Hud {
   private root: HTMLDivElement
   private speedEl: HTMLElement
+  private gearEl: HTMLElement
+  private gearNumEl: HTMLElement
+  private tachEl: HTMLElement
   private countEl: HTMLElement
   private bannerEl: HTMLElement
   private bannerTitleEl: HTMLElement
@@ -80,6 +86,8 @@ export class Hud {
   private subNextAt = 0
 
   private lastKmh = -1
+  private lastGear = -1
+  private lastRpmStep = -1
   private lastZone = ''
   private radarAcc = 1 // draw on the very first frame
 
@@ -95,6 +103,7 @@ export class Hud {
       <div class="tr">
         <div class="stats" aria-label="Live stats">
           <div class="stat"><b class="stat-speed">0</b><span>km/h</span></div>
+          <div class="stat stat-gear" hidden><b class="stat-gear-n">1</b><span class="stat-tach"></span></div>
           <div class="stat"><b class="stat-count">1</b><span>in city</span></div>
         </div>
         <button class="menu-btn" type="button"><span>Menu</span><kbd>Esc</kbd></button>
@@ -112,6 +121,9 @@ export class Hud {
 
     const q = <T extends HTMLElement>(sel: string) => this.root.querySelector(sel) as T
     this.speedEl = q('.stat-speed')
+    this.gearEl = q('.stat-gear')
+    this.gearNumEl = q('.stat-gear-n')
+    this.tachEl = q('.stat-tach')
     this.countEl = q('.stat-count')
     this.bannerEl = q('.banner')
     this.bannerTitleEl = q('.banner-title')
@@ -220,6 +232,28 @@ export class Hud {
     if (kmh !== this.lastKmh) {
       this.lastKmh = kmh
       this.speedEl.textContent = pad2(kmh)
+    }
+
+    // Gear + a tiny rpm bar, shown only while driving (gear 0 with rpm 0 = on foot).
+    const gear = f.gear ?? 0
+    const rpm = f.rpm ?? 0
+    const driving = rpm > 0.01 || gear > 0
+    if (driving !== (!this.gearEl.hidden)) {
+      this.gearEl.hidden = !driving
+      this.lastGear = -1
+      this.lastRpmStep = -1
+    }
+    if (driving) {
+      const label = gear === 0 ? 'R' : String(gear)
+      if (gear !== this.lastGear) {
+        this.lastGear = gear
+        this.gearNumEl.textContent = label
+      }
+      const step = Math.round(rpm * 10)
+      if (step !== this.lastRpmStep) {
+        this.lastRpmStep = step
+        this.tachEl.style.setProperty('--rpm', String(Math.max(0, Math.min(1, rpm))))
+      }
     }
 
     // Location line

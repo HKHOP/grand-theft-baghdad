@@ -1,7 +1,13 @@
 /** All tuning in one place — change feel/perf/network without hunting code. */
+import type { VehicleClass } from './vehicle/vehicleTypes'
+
 /** One car model: how its GLB is normalised, which nodes move, its anchors. */
 export interface CarModelDef {
   glb: string
+  /** Vehicle class — selects the GTA V handling profile (see vehicleTypes.ts). */
+  type: VehicleClass
+  /** Wheel geometry override (m) when it can't be measured from the GLB. */
+  wheels?: { wheelBase: number; track: number; radius: number }
   /** raw → game frame: normalised = scale · rotY(rotY) · raw + offset */
   norm: { rotY: number; scale: number; x: number; y: number; z: number }
   /** GLB node names of the articulated parts (null when the model has none). */
@@ -22,6 +28,8 @@ export interface CarModelDef {
 // Dodge Charger SRT Hellcat — the reference car, measured off its GLB.
 const CHARGER: CarModelDef = {
   glb: 'charger',
+  type: 'muscle',
+  wheels: { wheelBase: 3.04, track: 1.7, radius: 0.373 },
   norm: { rotY: 0, scale: 1, x: 0, y: 0, z: 0 },
   parts: {
     body: 'body', door: 'door_lf', steer: 'steering',
@@ -48,6 +56,8 @@ const CHARGER: CarModelDef = {
 // animations are skipped. Anchors come from the reference cabin proportions.
 const POLICE: CarModelDef = {
   glb: 'police',
+  type: 'police',
+  wheels: { wheelBase: 2.92, track: 1.66, radius: 0.36 },
   norm: { rotY: 0, scale: 0.8, x: 0.344, y: -0.02, z: -0.06 },
   parts: { body: null, door: null, steer: null, wheels: null },
   seat: { x: 0.37, y: -0.02, z: -0.05 },
@@ -68,6 +78,8 @@ const POLICE: CarModelDef = {
 // the cabin from the Charger's.
 const KIA: CarModelDef = {
   glb: 'kia',
+  type: 'pickup',
+  wheels: { wheelBase: 3.2, track: 1.72, radius: 0.4 },
   norm: { rotY: Math.PI / 2, scale: 1, x: 0, y: -0.05, z: -0.205 },
   parts: { body: null, door: null, steer: null, wheels: null },
   seat: { x: -0.4, y: -0.02, z: -0.03 },
@@ -228,64 +240,45 @@ export const CONFIG = {
     },
     // Shortcut for the paths that only care about the reference car.
     anchors: CHARGER,
-    // --- driving feel (GTA-style arcade) ----------------------------------
-    // The car has a HEADING (where the nose points) and a TRAVEL direction
-    // (where it is actually going). They are only equal when the tyres are
-    // holding: steer hard, brake or gun it, and the gap between them (the
-    // slip angle) opens up into a slide you have to catch.
-    maxSpeed: 52, // m/s forward (~187 km/h)
-    maxReverse: 12,
-    accel: 10.5, // m/s² off the line — tapers with speed (accelTaper)
-    accelTaper: 0.75, // fraction of the launch force lost by top speed
-    brake: 18, // m/s² under braking
-    engineBrake: 3.2, // m/s² coasting drag (throttle off)
-    drag: 0.0014, // quadratic air drag coefficient (v²)
-    // --- steering: no more snapping left/right at speed -------------------
-    steerMax: 0.62, // rad of front-wheel lock at a standstill
-    steerFade: 0.026, // lock is divided by (1 + v × this) → 0.35 at 30 m/s
-    steerRate: 6.0, // rad/s the wheels turn toward the target
-    steerReturn: 9.0, // rad/s centring the wheels when input is released
-    wheelBase: 3.04, // m between axles (measured)
-    // --- grip / drift -----------------------------------------------------
-    gripLat: 21.0, // m/s² the tyres can hold sideways (≈ 2.1 g, arcade) — this is
-    //               what caps the yaw rate at speed, so the car pushes
-    //               wide instead of pivoting on the spot
-    slipPeak: 0.24, // rad (~14°) of slip the tyres hold at full grip
-    slipRange: 0.55, // rad past that to reach gripFloor: the drift starts
-    gripFloor: 0.5, // grip left at a full slide (still catchable)
-    handbrakeGrip: 0.35, // rear grip while Space is held down
-    handbrakeYaw: 2.0, // ...but the nose keeps rotating: that is the drift
-    powerGrip: 0.72, // grip at full throttle (power slide out of a corner)
-    slipDrag: 5.0, // m/s² scrubbed off while travelling sideways
-    handbrake: 8.0, // m/s² of braking when Space is held (light: it is for sliding)
-    // --- tipping over / being shoved back onto its wheels -------------------
-    rollSpring: 120, // rad/s²·rad — how hard the suspension holds it upright
-    rollDamp: 10, // 1/s
-    rollGain: 0.0045, // rad of lean per m/s² of cornering force (≈5° at the limit)
-    rollMax: 0.12, // rad of steady cornering lean (never enough to flip alone)
-    tipAngle: 0.75, // rad (~43°) past which it is GOING over
-    flipGravity: 9, // rad/s² once it is past the balance point
-    flipDamp: 1.6, // 1/s
-    flipAngle: 1.6, // rad — on its side/roof from here: no driving, get out
-    impactRoll: 1.6, // rad/s of roll per m/s lost in a SIDEWAYS hit
-    impactSide: 0.35, // ...and the hit must be at least this sideways (0–1)
-    roofHeight: 1.49, // m the roof sits above the origin when it is inverted
-    suspTravel: 0.14, // m a wheel may move up/down on its own (suspension)
-    // Getting it back: a shove only works if it rolls over the balance
-    // point, so it usually takes a few goes.
-    flipBackChance: 0.45, // chance one shove puts it back on its wheels
-    flipBackTime: 0.8, // s that shove takes to roll it over
-    // --- vertical: ramps, crests, air time ---------------------------------
-    gravity: -22, // m/s² once the wheels leave the road
-    airGap: 0.05, // the ballistic arc must beat the surface by this to take off
-    stepDown: 0.3, // the surface falling further than this in one step IS air
-    airLook: 3.0, // metres ahead the arc is compared against the ground
-    kerbClearance: 0.25, // a collider topping out below (surface + this) is
-    //                      road, not a wall (bridge piers sit just under the
-    //                      deck — they used to stop the car dead on the ramp)
-    // Half-extents of the collision footprint (3 circles along the spine).
-    bodyRadius: 0.95,
-    footprint: [-1.55, 0, 1.55],
+    // --- vehicle physics (GTA V handling model) ----------------------------
+    // The numbers that define how a car DRIVES live on its vehicle class
+    // (vehicle/vehicleTypes.ts — real GTA V stock handling profiles). What
+    // is here is the shared simulation tuning: the integration rate, how
+    // GTA's "G" units map to m/s², suspension/damping constants and the
+    // tip/damage thresholds. Everything is tunable from here.
+    physics: {
+      hz: 120, // physics substeps per second (GTA's wheel model is fixed-rate)
+      gravity: -12.5, // m/s² (GTA V world gravity 9.8; a touch heavier reads better)
+      gToAccel: 11.5, // fInitialDriveForce → m/s² (GTA's baseline is ~10×)
+      brakeGain: 11, // fBrakeForce → m/s²
+      handbrakeGain: 12, // fHandBrakeForce → m/s²
+      sagRatio: 0.09, // static spring sag (m) = sagRatio / fSuspensionForce
+      dampRatio: 0.22, // damper strength as a fraction of critical
+      arbGain: 0.5, // anti-roll bar stiffness as a fraction of spring rate
+      wheelInertia: 0.075, // wheel+driveline inertia = mass × this × radius²
+      maxSteerRate: 5.5, // rad/s the front wheels steer in
+      steerReturnRate: 7.5, // rad/s they centre at
+      airYawControl: 0.9, // rad/s² of yaw from steering while airborne (GTA air control)
+      lowSpeedRef: 9, // m/s below which launch traction loss applies
+      lowSpeedLoss: 0.5, // strength of fLowSpeedTractionLossMult
+      brakeLockSlip: 0.62, // |slip ratio| past which the tyre slides (locked rear)
+      engineBrake: 0.55, // m/s² coasting deceleration at idle
+      surfDragScale: 0.4, // extra per-surface rolling drag on top of TYRE_DRAG
+      yawDamp: 0.15, // 1/s yaw damping
+      pitchDamp: 1.4, // 1/s body pitch damping
+      rollDamp: 1.2, // 1/s body roll damping
+      tipAngle: 0.85, // rad (~49°) of roll past which gravity finishes the roll-over
+      flipGravity: 9, // rad/s² once past the balance point
+      flipDamp: 1.6, // 1/s
+      flipAngle: 1.6, // rad — on its side/roof from here: no driving, get out
+      flipBackChance: 0.45, // chance one shove rolls it back onto its wheels
+      flipBackTime: 0.8, // s that shove takes
+      impactRoll: 1.5, // roll kick per m/s of sideways impact
+      restitution: 0.15, // bounce off walls
+      damageGain: 1.0, // damage per m/s of impact
+      kerbClearance: 0.25, // collider tops below the road + this are road, not wall
+      restingEps: 0.25, // m/s below which a parked car is snapped to rest
+    },
     // --- lamps ------------------------------------------------------------
     // GLB material names that make up each lamp. The model ships them with
     // NO emissive at all (they are plain red/clear textures), so the glow is

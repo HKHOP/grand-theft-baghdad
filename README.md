@@ -71,6 +71,33 @@ npm run dev      # menu at http://localhost:5173
 npm run build    # type-check + production build
 ```
 
+## Vehicles — GTA V handling model
+
+Driving uses the actual GTA V `handling.meta` model (`src/game/vehicle/`):
+
+- **`handling.ts`** — the CHandlingData fields in GTA's own units + the
+  formulas (traction curve, torque curve, gear ratios 3.33 → 0.9, drag).
+- **`vehicleTypes.ts`** — real stock GTA V handling profiles per class:
+  `super` (Adder), `sports` (Sultan), `muscle` (Gauntlet/Charger),
+  `sedan`, `compact`, `suv`, `offroad`, `pickup` (Sandking), `police`,
+  `van`, `truck`. A model picks its class in `CONFIG.car.models`.
+- **`surface.ts`** — surfaces (asphalt / concrete / dirt / sand / grass /
+  water) with GTA `materials.dat`-style grip, rolling drag and top-speed
+  multipliers, scaled by each car's `fTractionLossMult` (off-roaders lose
+  far less on sand than a sports car).
+- **`CarPhysics.ts`** — 4-wheel raycast suspension (spring, damper,
+  anti-roll bars), per-tyre slip-angle/slip-ratio grip with a friction
+  circle (real weight transfer), geared engine with shifts, brake bias,
+  handbrake lock-ups, downforce, slope gravity and air control.
+- **`Cars.ts`** — car-vs-car impulses (mass-weighted, off-centre rams spin
+  the car), damage, and ramming a pedestrian launches them.
+
+Tuning lives in `CONFIG.car.physics` (integration rate, gravity, unit
+mapping, suspension/damping, tip/damage thresholds); all per-car numbers
+come from the class profiles. Headless checks: `node scripts/test-vehicle.mjs`
+(launch, gearing, braking, cornering g, drift, surfaces, collisions,
+rollover) and `node scripts/test-car.mjs` (seating, entry, GLB rig, lamps).
+
 ## Roadmap (next milestones)
 
 1. **Movement polish** — land/feel pass on the baseplate (accel curves, air control).

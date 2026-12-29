@@ -12,6 +12,11 @@ export interface CarNet {
   brake: number; head: number
   /** Body roll (rad): a flipped car has to look flipped to everyone. */
   roll: number
+  /** Body pitch (rad) from acceleration / braking weight transfer. */
+  pitch: number
+  /** Current gear (0 = reverse) and engine rpm fraction 0…1. */
+  gear: number
+  rpm: number
   /** Player id in the driver's seat, or '' when the car is empty. */
   driver: string
 }

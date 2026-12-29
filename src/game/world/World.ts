@@ -25,6 +25,8 @@ export interface World {
   ground: (x: number, z: number, refY?: number) => number
   /** What a foot lands on at (x,z): asphalt or desert sand. */
   surfaceAt: (x: number, z: number) => 'road' | 'sand'
+  /** Vehicle surface at (x,z): asphalt, sand, dirt, grass or water. */
+  surfaceKindAt: (x: number, z: number) => import('../vehicle/surface').SurfaceKind
   /** Y of the water surface (the Tigris floods to sea level). */
   waterLevel: number
   /** Metres of water above the river bed at (x,z); 0 on dry land. */
@@ -367,6 +369,16 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
     return deck > base && refY >= deck - 0.6 ? deck : base
   }
   const surfaceAt = (x: number, z: number): 'road' | 'sand' => (roadLiftAt(x, z) > 0 ? 'road' : 'sand')
+  /**
+   * The surface a tyre is rolling on. Roads built from the OSM network are
+   * asphalt (their class sets no separate material), open terrain is sand,
+   * and standing water is water. A car's own tractionLossMult decides how
+   * much each one costs it (see vehicle/surface.ts).
+   */
+  const surfaceKindAt = (x: number, z: number): import('../vehicle/surface').SurfaceKind => {
+    if (terrain.meshHeightAt(x, z) < CONFIG.world.seaLevel - 0.35) return 'water'
+    return roadLiftAt(x, z) > 0 ? 'asphalt' : 'sand'
+  }
   const waterLevel = CONFIG.world.seaLevel
   const waterDepthAt = (x: number, z: number): number =>
     Math.max(0, waterLevel - terrain.meshHeightAt(x, z))
@@ -400,6 +412,7 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
     map,
     ground,
     surfaceAt,
+    surfaceKindAt,
     waterLevel,
     waterDepthAt,
     update(fx: number, fz: number, peers: ReadonlyArray<{ x: number; z: number }> = []) {

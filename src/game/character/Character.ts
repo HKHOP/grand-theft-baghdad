@@ -122,6 +122,8 @@ export class Character {
   private prevJoint = new Map<string, number>() // last frame's final joint angles (rate limiter)
   private staggerT = 99
   private staggerStrength = 0
+  /** Seconds left of being thrown by a car / explosion (steering is off). */
+  private knockT = 0
   private airTime = 0
   private footDiffL = 0 // smoothed ground-height diff under each foot
   private footDiffR = 0
@@ -195,6 +197,21 @@ export class Character {
    * every frame in animate(), so a camera swung behind/front of the body
    * stops at a comfortable neck limit instead of spinning the head round.
    */
+  /**
+   * External shove (a car hitting you): throws the body along (vx, vz) and
+   * staggers it. Steering is disabled for a beat while the knock plays out.
+   */
+  knock(vx: number, vz: number, strength: number) {
+    if (this.flying || this.swimming) return
+    this.velocity.x = vx
+    this.velocity.z = vz
+    this.velocity.y = Math.max(this.velocity.y, 1.2 + strength * 3.4)
+    this.grounded = false
+    this.knockT = 0.45 + strength * 0.55
+    this.staggerT = 0
+    this.staggerStrength = clamp(0.5 + strength * 0.5, 0.3, 1)
+  }
+
   setCameraLook(camYaw: number, camPitch: number) {
     this.camLook = true
     this.camLookYaw = camYaw
@@ -214,7 +231,7 @@ export class Character {
     this.grounded = true
     this.speed = 0
     this.prevSpeed = 0
-    this.landT = 99; this.staggerT = 99
+    this.landT = 99; this.staggerT = 99; this.knockT = 0
     this.landSmooth = 0
     this.prevJoint.clear()
     this.lookYaw = 0; this.lookPitch = 0
@@ -376,8 +393,16 @@ export class Character {
 
     const baseSpeed = (run ? P.runSpeed : P.walkSpeed) * slopeScale * (this.grounded ? this.cautionSmooth : 1)
     const k = damp(dt, this.grounded ? (wishLen > 0.05 ? 9 : 11) : 1.6)
-    this.velocity.x += (wishDir.x * baseSpeed - this.velocity.x) * k
-    this.velocity.z += (wishDir.z * baseSpeed - this.velocity.z) * k
+    if (this.knockT > 0) {
+      // Thrown by something (a car, a blast): no steering, just slide out.
+      this.knockT = Math.max(0, this.knockT - dt)
+      const drag = damp(dt, this.grounded ? 1.4 : 0.9)
+      this.velocity.x -= this.velocity.x * drag
+      this.velocity.z -= this.velocity.z * drag
+    } else {
+      this.velocity.x += (wishDir.x * baseSpeed - this.velocity.x) * k
+      this.velocity.z += (wishDir.z * baseSpeed - this.velocity.z) * k
+    }
 
     // Jump with a short crouch anticipation, then launch — momentum is
     // KEPT through the crouch so sprint-jumps flow into long jumps.

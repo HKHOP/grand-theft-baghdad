@@ -108,6 +108,20 @@
   letter-spacing: 0.01em; font-variant-numeric: tabular-nums;
 }
 .stat span { font-size: 10.5px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; }
+.stat-gear { align-items: center; gap: 7px; }
+.stat-gear[hidden] { display: none; }
+/* Tachometer: a 46 × 5 px bar that fills with engine rpm (amber → red). */
+.stat-tach {
+  --rpm: 0;
+  display: inline-block; width: 46px; height: 5px; border-radius: 1px;
+  background: rgba(0, 0, 0, 0.45); overflow: hidden; position: relative; text-indent: -9999px;
+}
+.stat-tach::after {
+  content: ''; position: absolute; inset: 0;
+  width: calc(var(--rpm) * 100%);
+  background: linear-gradient(90deg, #ffb14a 0%, #ffb14a 72%, #ff4b3a 100%);
+  transition: width 0.06s linear;
+}
 .menu-btn {
   pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;
   min-height: 34px; padding: 0 9px 0 12px; border: 0; border-radius: 2px;

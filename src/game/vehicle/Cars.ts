@@ -6,12 +6,15 @@ import { Car } from './Car'
 import { CarEntry } from './CarEntry'
 import { createCarModel, type CarRig } from './CarModel'
 import type { CarNet } from '../multiplayer/protocol'
+import type { SurfaceFn } from './surface'
 
 export interface CarsOptions {
   scene: THREE.Scene
   /** The live world collider list (mutated by the streamer, never replaced). */
   colliders: BoxCollider[]
-  ground: (x: number, z: number) => number
+  ground: (x: number, z: number, refY?: number) => number
+  /** Surface under a point (asphalt / sand / dirt / grass / water). */
+  surface: SurfaceFn
 }
 
 /** The driving input a step needs (a subset of InputState). */
@@ -30,7 +33,8 @@ export type InteractResult = 'none' | 'enter' | 'exit' | 'shove-ok' | 'shove-fai
 
 /**
  * Owns every vehicle in the world plus the local player's enter/exit
- * choreography. One shared GLB, one car per CONFIG.car.spawns entry.
+ * choreography. One car per CONFIG.car.spawns entry, each with its own
+ * GTA V handling class (vehicle/vehicleTypes.ts).
  */
 export class Cars {
   list: Car[] = []
@@ -110,6 +114,7 @@ export class Cars {
       speed: car.speed, steer: car.steerAngle,
       door: car.doorOpen, engine: car.engineOn,
       brake: car.brakeLamps, head: car.headlights, roll: car.rollAngle,
+      pitch: car.pitchAngle, gear: car.gear, rpm: car.rpm,
       driver: car === this.driving ? this.driverId : '',
     }))
   }
@@ -127,18 +132,20 @@ export class Cars {
     for (const s of states) {
       const car = this.list[s.id]
       if (!car) continue
-      car.x = s.x; car.y = s.y; car.z = s.z; car.yaw = s.yaw
-      car.speed = s.speed; car.steerAngle = s.steer
-      car.doorOpen = s.door; car.engineOn = s.engine
+      car.setNetState(s.x, s.y, s.z, s.yaw, s.speed)
+      car.doorOpen = s.door
+      car.engineOn = s.engine
       car.setLampLevels(s.brake, s.head)
-      car.setRoll(s.roll)
+      car.setRoll(s.roll, s.pitch)
+      car.setDrive(s.gear, s.rpm, s.steer)
       car.syncRig()
     }
   }
 
   /**
    * Advance every car. Handles the local player's choreography and driving
-   * when they are in one, then keeps the parked cars solid to pedestrians.
+   * when they are in one, resolves car-vs-car collisions, and keeps the
+   * parked cars solid to pedestrians.
    */
   step(dt: number, char: Character, keys: DriveKeys) {
     if (this.remote) {
@@ -147,6 +154,12 @@ export class Cars {
       this.attachFootBoxes()
       return
     }
+    // Every car's own foot boxes are handled by the car-vs-car solver, so the
+    // world collider pass ignores all of them (no double collisions).
+    const ignore = this.allFootBoxes()
+    const surf = this.env.surface
+    const env = this.env
+
     // --- the local player's car (choreography + driving) ------------------
     if (this.entry.active && this.driving) {
       const car = this.driving
@@ -157,11 +170,11 @@ export class Cars {
           throttle: -keys.moveZ, // moveZ = -1 is "forward" in the walk controller
           steer: steerInput,
           handbrake: keys.handbrake,
-        }, this.env.colliders, this.env.ground)
+        }, env.colliders, env.ground, surf, ignore)
       } else {
         // Parked / mid-animation: no throttle, but the body still settles
         // onto the ground (suspension + tilt) and the rig follows.
-        car.step(dt, { throttle: 0, steer: 0, handbrake: true }, this.env.colliders, this.env.ground)
+        car.step(dt, { throttle: 0, steer: 0, handbrake: true }, env.colliders, env.ground, surf, ignore)
       }
       if (!this.entry.active) this.driving = null
     }
@@ -169,8 +182,15 @@ export class Cars {
     // --- every other car --------------------------------------------------
     for (const car of this.list) {
       if (car === this.driving) continue
-      car.step(dt, { throttle: 0, steer: 0, handbrake: true }, this.env.colliders, this.env.ground)
+      car.step(dt, { throttle: 0, steer: 0, handbrake: true }, env.colliders, env.ground, surf, ignore)
     }
+
+    // --- car vs car -------------------------------------------------------
+    this.resolveCarCar(dt)
+
+    // --- pedestrians get out of the way (or get knocked) ------------------
+    if (char) this.knockCharacter(char)
+
     if (!this.entry.active) {
       this.candidate = this.nearest(char.position.x, char.position.z)
     } else {
@@ -178,6 +198,58 @@ export class Cars {
     }
 
     this.attachFootBoxes()
+  }
+
+  /** All cars' foot boxes (they are the cars themselves to a walker). */
+  private allFootBoxes(): ReadonlySet<BoxCollider> {
+    const s = new Set<BoxCollider>()
+    for (const car of this.list) for (const b of car.footColliders) s.add(b)
+    return s
+  }
+
+  /**
+   * Car-vs-car collisions: mass-weighted separation plus an impulse along the
+   * contact normal, applied at the contact point so an off-centre ram spins
+   * the struck car (a PIT manoeuvre), and both take damage from the hit.
+   */
+  private resolveCarCar(dt: number) {
+    const list = this.list
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const a = list[i], b = list[j]
+        // Quick reject.
+        const dx0 = a.x - b.x, dz0 = a.z - b.z
+        const reach = (a.p.bodyLength + b.p.bodyLength) * 0.5 + 0.5
+        if (dx0 * dx0 + dz0 * dz0 > reach * reach) continue
+        resolveCarPair(a, b)
+      }
+    }
+    void dt
+  }
+
+  /** A moving car shoves a pedestrian out of the way (GTA-style knock). */
+  knockCharacter(char: Character) {
+    if (char.group.parent !== this.env.scene) return // seated in a car
+    const px = char.position.x, pz = char.position.z
+    for (const car of this.list) {
+      const sp = Math.hypot(car.p.vx, car.p.vz)
+      if (sp < 0.6) continue
+      const s = Math.sin(car.yaw), c = Math.cos(car.yaw)
+      // car-local position of the character
+      const dx = px - car.x, dz = pz - car.z
+      const lx = dx * c - dz * s
+      const lz = dx * s + dz * c
+      const reach = car.p.bodyWidth * 0.5 + 0.45
+      const halfL = car.p.bodyLength * 0.5 + 0.3
+      if (Math.abs(lz) > halfL || Math.abs(lx) > reach) continue
+      // Push out sideways (away from the car's centreline) + carry velocity.
+      const side = lx >= 0 ? 1 : -1
+      const outX = c * side, outZ = -s * side
+      const push = Math.max(1.5, sp * 0.85)
+      char.knock(outX * push + car.p.vx * 0.55, outZ * push + car.p.vz * 0.55,
+        Math.min(1, sp / 14))
+      break
+    }
   }
 
   /**
@@ -222,6 +294,11 @@ export class Cars {
   get speedKmh(): number {
     return this.driving && this.entry.driving ? Math.abs(this.driving.speed) * 3.6 : 0
   }
+  /** Gear + rpm for the HUD (0,0 on foot). */
+  get driveInfo(): { gear: number; rpm: number } {
+    if (!this.driving || !this.entry.driving) return { gear: 0, rpm: 0 }
+    return { gear: this.driving.gear, rpm: this.driving.rpm }
+  }
 
   /** The local character is parented to a car seat (its position is the car's). */
   get seated(): boolean { return this.entry.seated }
@@ -252,3 +329,82 @@ export class Cars {
 }
 
 const EMPTY: ReadonlySet<BoxCollider> = new Set()
+
+/**
+ * Resolve one car-vs-car contact: mass-weighted separation, an impulse along
+ * the contact normal applied at the contact point (so an off-centre ram
+ * spins the other car — a PIT manoeuvre), and damage on both.
+ * Exported so the headless harness can drive it directly.
+ * Returns the impulse magnitude (N·s), 0 when they are not touching.
+ */
+export function resolveCarPair(a: Car, b: Car): number {
+  const res = carCarContact(a, b)
+  if (!res) return 0
+  const { pen, nx, nz, px, pz } = res
+  const wA = 1 / a.mass, wB = 1 / b.mass
+  const shareA = wA / (wA + wB), shareB = wB / (wA + wB)
+  a.x += nx * pen * shareA
+  a.z += nz * pen * shareA
+  b.x -= nx * pen * shareB
+  b.z -= nz * pen * shareB
+  // Relative velocity at the contact point along the normal.
+  const oax = px - a.x, oaz = pz - a.z
+  const obx = px - b.x, obz = pz - b.z
+  const vax = a.p.vx + a.p.yawRate * oaz, vaz = a.p.vz - a.p.yawRate * oax
+  const vbx = b.p.vx + b.p.yawRate * obz, vbz = b.p.vz - b.p.yawRate * obx
+  const vn = (vax - vbx) * nx + (vaz - vbz) * nz
+  if (vn >= 0) return 0
+  const e = 0.25
+  const jImp = (-(1 + e) * vn) / (wA + wB)
+  a.p.applyImpulse(nx * jImp, nz * jImp, px, pz)
+  b.p.applyImpulse(-nx * jImp, -nz * jImp, px, pz)
+  const impact = Math.abs(vn)
+  a.p.addDamage(impact)
+  b.p.addDamage(impact)
+  // Water drags both cars to a stop when the wreck ends up in the river.
+  if (a.surface === 'water' || b.surface === 'water') {
+    a.p.vx *= 0.9; a.p.vz *= 0.9
+    b.p.vx *= 0.9; b.p.vz *= 0.9
+  }
+  return jImp
+}
+
+/** Deepest circle-vs-circle contact between two cars' footprint circles. */
+function carCarContact(a: Car, b: Car): { pen: number; nx: number; nz: number; px: number; pz: number } | null {
+  const ra = a.p.bodyWidth * 0.5, rb = b.p.bodyWidth * 0.5
+  const fa = footprintOffsets(a), fb = footprintOffsets(b)
+  const sa = Math.sin(a.yaw), ca = Math.cos(a.yaw)
+  const sb = Math.sin(b.yaw), cb = Math.cos(b.yaw)
+  let best: { pen: number; nx: number; nz: number; px: number; pz: number } | null = null
+  for (const oa of fa) {
+    const ax = a.x + sa * oa, az = a.z + ca * oa
+    for (const ob of fb) {
+      const bx = b.x + sb * ob, bz = b.z + cb * ob
+      const dx = ax - bx, dz = az - bz
+      const d = Math.hypot(dx, dz)
+      const pen = ra + rb - d
+      if (pen <= 0) continue
+      if (!best || pen > best.pen) {
+        const nx = d > 1e-5 ? dx / d : 0
+        const nz = d > 1e-5 ? dz / d : 1
+        best = {
+          pen, nx, nz,
+          px: bx + nx * rb, pz: bz + nz * rb,
+        }
+      }
+    }
+  }
+  return best
+}
+
+const footprintCache = new WeakMap<Car, number[]>()
+function footprintOffsets(car: Car): number[] {
+  let f = footprintCache.get(car)
+  if (!f) {
+    const p = car.p as unknown as { footprint?: number[] }
+    f = p.footprint ?? [-(car.p.bodyLength / 2 - car.p.bodyWidth / 2), 0, car.p.bodyLength / 2 - car.p.bodyWidth / 2]
+    footprintCache.set(car, f)
+  }
+  return f
+}
+
