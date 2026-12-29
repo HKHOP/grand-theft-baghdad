@@ -29,7 +29,12 @@ export class Car {
   z = 0
   /** Heading; forward = (sin yaw, cos yaw) — same convention as Character. */
   yaw = 0
-  /** Signed forward speed in m/s. */
+  /**
+   * Direction the car is actually TRAVELLING (≠ yaw while sliding).
+   * The gap between this and `yaw` is the drift.
+   */
+  travelYaw = 0
+  /** Signed speed along the travel direction, m/s. */
   speed = 0
   /** Front-wheel angle in rad (+ = wheels point left). */
   steerAngle = 0
@@ -101,10 +106,20 @@ export class Car {
     const braking = canDrive && (input.handbrake || throttle * this.speed < -0.05)
     this.brakeLevel += ((braking ? 1 : 0) - this.brakeLevel) * (1 - Math.exp(-30 * dt))
 
+    const absSpeed = Math.abs(this.speed)
+    // How far the car is currently sliding: the angle between where the nose
+    // points and where it is actually going.
+    const slip = angleDelta(this.travelYaw, this.yaw)
+    const absSlip = Math.abs(slip)
+
     // --- longitudinal ----------------------------------------------------
     if (throttle > 0) {
-      // Braking out of reverse first, then accelerating forward.
-      this.speed += (this.speed < -0.4 ? C.brake : C.accel) * throttle * dt
+      // Braking out of reverse first, then accelerating forward. The launch
+      // force tapers toward the top end so it pulls hard off the line and
+      // runs out of breath like a real car instead of hitting a wall.
+      this.speed += (this.speed < -0.4
+        ? C.brake
+        : C.accel * (1 - C.accelTaper * clamp(this.speed / C.maxSpeed, 0, 1))) * throttle * dt
     } else if (throttle < 0) {
       this.speed += (this.speed > 0.4 ? C.brake : C.accel * 0.55) * throttle * dt
     } else {
@@ -112,6 +127,10 @@ export class Car {
       const d = C.engineBrake * dt
       this.speed = Math.abs(this.speed) <= d ? 0 : this.speed - Math.sign(this.speed) * d
     }
+    // Travelling sideways scrubs speed off — that is what makes a long
+    // drift cost you corner exit speed (and gives a slide a natural end).
+    const scrub = Math.abs(Math.sin(slip)) * C.slipDrag * dt
+    this.speed = Math.abs(this.speed) <= scrub ? 0 : this.speed - Math.sign(this.speed) * scrub
     // Quadratic air drag + handbrake / parked.
     this.speed -= this.speed * Math.abs(this.speed) * C.drag * dt
     if (input.handbrake || !canDrive) {
@@ -120,20 +139,36 @@ export class Car {
     }
     this.speed = clamp(this.speed, -C.maxReverse, C.maxSpeed)
 
-    // --- steering: speed-sensitive lock, rate-limited toward the target ---
+    // --- steering: the lock shrinks with speed and the wheels take time ---
     const lock = C.steerMax / (1 + Math.abs(this.speed) * C.steerFade)
     const target = -steerIn * lock // +steerIn = steer right = yaw decreases
     const rate = Math.abs(target) > Math.abs(this.steerAngle) ? C.steerRate : C.steerReturn
     this.steerAngle += clamp(target - this.steerAngle, -rate * dt, rate * dt)
 
-    // --- bicycle model: heading follows the wheel angle while rolling -----
-    const grip = C.grip * (input.handbrake ? 0.45 : 1)
-    const yawRate = (this.speed / C.wheelBase) * Math.tan(this.steerAngle) * grip
-    this.yaw += yawRate * dt
+    // --- yaw: the front wheels steer the nose, but only as hard as the ---
+    // tyres can actually hold. Past that the car pushes wide instead of
+    // pivoting on the spot — this is what stops 150 km/h turns being instant.
+    // The handbrake drops rear grip, so the nose keeps rotating while the
+    // tail comes round: handbrakeYaw is the drift.
+    const yawRate = (this.speed / C.wheelBase) * Math.tan(this.steerAngle)
+    const yawCap = (C.gripLat / Math.max(absSpeed, 3)) * (input.handbrake ? C.handbrakeYaw : 1)
+    this.yaw += clamp(yawRate, -yawCap, yawCap) * dt
+
+    // --- travel direction: the tyres drag the velocity back in line with ---
+    // the heading. Grip is full while the slip is small, falls away past
+    // slipPeak (the tyres break loose) and is cut further by the handbrake
+    // and by full throttle (power slide). Recovering a slide means easing
+    // off — or counter-steering, which swings the nose back in line.
+    let grip = C.gripLat
+    grip *= 1 - (1 - C.gripFloor) * clamp((absSlip - C.slipPeak) / C.slipRange, 0, 1)
+    if (input.handbrake) grip *= C.handbrakeGrip
+    if (throttle > 0.5) grip *= C.powerGrip
+    const follow = (grip / Math.max(absSpeed, 3)) * dt
+    this.travelYaw += clamp(angleDelta(this.travelYaw, this.yaw), -follow, follow)
 
     const px = this.x, pz = this.z
-    this.x += this.forwardX * this.speed * dt
-    this.z += this.forwardZ * this.speed * dt
+    this.x += Math.sin(this.travelYaw) * this.speed * dt
+    this.z += Math.cos(this.travelYaw) * this.speed * dt
 
     // --- world collisions: three circles along the car's spine -----------
     const hit = this.resolveCollisions(colliders)
@@ -184,6 +219,8 @@ export class Car {
   }
   /** Brake-lamp level 0…1, for the network snapshot. */
   get brakeLamps() { return this.brakeLevel }
+  /** Current slip angle in rad (0 = gripping, ± = sliding sideways). */
+  get slipAngle() { return angleDelta(this.travelYaw, this.yaw) }
 
   /** Move every rigid part to the current pose (cheap; called every step). */
   syncRig() {
@@ -258,9 +295,12 @@ export class Car {
       this.x += nx * worst
       this.z += nz * worst
       // Kill the velocity component into the wall (so it slides along it).
-      const into = Math.abs(Math.sin(this.yaw) * nx + Math.cos(this.yaw) * nz)
+      const into = Math.abs(Math.sin(this.travelYaw) * nx + Math.cos(this.travelYaw) * nz)
       if (into > 0.7) this.speed *= 0.15 // head-on: nearly stopped
       else this.speed *= 0.72
+      // A hit also kills the slide: the tyres bite and the car goes where
+      // its nose points again.
+      this.travelYaw = this.yaw
     }
     return touched
   }
@@ -288,3 +328,11 @@ export class Car {
 }
 
 const clamp = THREE.MathUtils.clamp
+
+/** Shortest signed angle from a to b (rad). */
+function angleDelta(a: number, b: number) {
+  let d = (b - a) % (Math.PI * 2)
+  if (d > Math.PI) d -= Math.PI * 2
+  if (d < -Math.PI) d += Math.PI * 2
+  return d
+}

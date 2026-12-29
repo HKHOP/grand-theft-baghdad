@@ -150,20 +150,36 @@ export const CONFIG = {
       // The red START/STOP button on the dash, right of the column.
       starter: { x: 0.175, y: 0.817, z: 0.453 },
     },
-    // --- driving feel -----------------------------------------------------
-    maxSpeed: 46, // m/s forward (~165 km/h; arcade-tuned, the map is huge)
-    maxReverse: 11,
-    accel: 8.4, // m/s² at full throttle
+    // --- driving feel (GTA-style arcade) ----------------------------------
+    // The car has a HEADING (where the nose points) and a TRAVEL direction
+    // (where it is actually going). They are only equal when the tyres are
+    // holding: steer hard, brake or gun it, and the gap between them (the
+    // slip angle) opens up into a slide you have to catch.
+    maxSpeed: 52, // m/s forward (~187 km/h)
+    maxReverse: 12,
+    accel: 10.5, // m/s² off the line — tapers with speed (accelTaper)
+    accelTaper: 0.75, // fraction of the launch force lost by top speed
     brake: 18, // m/s² under braking
-    engineBrake: 3.4, // m/s² coasting drag (throttle off)
-    drag: 0.0016, // quadratic air drag coefficient (v²)
-    steerMax: 0.58, // rad of front-wheel lock at a standstill
-    steerFade: 0.011, // lock lost per m/s (speed-sensitive steering)
-    steerRate: 4.2, // rad/s toward the target steer angle
-    steerReturn: 6.5, // rad/s centring the wheels when the stick is released
+    engineBrake: 3.2, // m/s² coasting drag (throttle off)
+    drag: 0.0014, // quadratic air drag coefficient (v²)
+    // --- steering: no more snapping left/right at speed -------------------
+    steerMax: 0.62, // rad of front-wheel lock at a standstill
+    steerFade: 0.026, // lock is divided by (1 + v × this) → 0.35 at 30 m/s
+    steerRate: 6.0, // rad/s the wheels turn toward the target
+    steerReturn: 9.0, // rad/s centring the wheels when input is released
     wheelBase: 3.04, // m between axles (measured)
-    grip: 1.0, // lateral bite: how fast the heading follows the wheels
-    handbrake: 24, // m/s² of skid when Space is held
+    // --- grip / drift -----------------------------------------------------
+    gripLat: 21.0, // m/s² the tyres can hold sideways (≈ 2.1 g, arcade) — this is
+    //               what caps the yaw rate at speed, so the car pushes
+    //               wide instead of pivoting on the spot
+    slipPeak: 0.24, // rad (~14°) of slip the tyres hold at full grip
+    slipRange: 0.55, // rad past that to reach gripFloor: the drift starts
+    gripFloor: 0.5, // grip left at a full slide (still catchable)
+    handbrakeGrip: 0.35, // rear grip while Space is held down
+    handbrakeYaw: 2.0, // ...but the nose keeps rotating: that is the drift
+    powerGrip: 0.72, // grip at full throttle (power slide out of a corner)
+    slipDrag: 5.0, // m/s² scrubbed off while travelling sideways
+    handbrake: 8.0, // m/s² of braking when Space is held (light: it is for sliding)
     // Half-extents of the collision footprint (3 circles along the spine).
     bodyRadius: 0.95,
     footprint: [-1.55, 0, 1.55],

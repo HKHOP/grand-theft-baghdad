@@ -272,6 +272,98 @@ console.log('\n2. car physics (1/60 s fixed steps, flat ground)')
 }
 
 // =========================================================================
+// 2b. HANDLING: grip-limited steering, drift entry and recovery
+// =========================================================================
+console.log('\n2b. handling (does it behave like a car you can lose?)')
+{
+  const DT = 1 / 60
+  const flat = () => 0
+  const deg = (r) => (r * 180) / Math.PI
+  const mkCar = (speed) => {
+    const c = new Car(mockRig())
+    c.placeAt(0, 0, 0, flat)
+    c.engineOn = true
+    c.speed = speed
+    c.travelYaw = 0
+    return c
+  }
+  /** Hold an input for `t` seconds; return the path bbox + peak slip. */
+  const run = (car, t, inp) => {
+    let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9, peakSlip = 0
+    const n = Math.round(t / DT)
+    for (let i = 0; i < n; i++) {
+      car.step(DT, inp, [], flat)
+      minX = Math.min(minX, car.x); maxX = Math.max(maxX, car.x)
+      minZ = Math.min(minZ, car.z); maxZ = Math.max(maxZ, car.z)
+      peakSlip = Math.max(peakSlip, Math.abs(car.slipAngle))
+    }
+    return { minX, maxX, minZ, maxZ, peakSlip, width: Math.max(maxX - minX, maxZ - minZ) }
+  }
+
+  // --- steering lock vs speed: the faster you go, the wider it turns -----
+  const slow = mkCar(12)
+  const slowR = run(slow, 5, { throttle: 0, steer: 1, handbrake: false })
+  const fast = mkCar(32)
+  const fastR = run(fast, 5, { throttle: 0, steer: 1, handbrake: false })
+  console.log(`       full lock: 12 m/s → ${fmt(slowR.width, 1)} m across · 32 m/s → ${fmt(fastR.width, 1)} m across`)
+  check('high speed turns much wider than low speed (not instant)', fastR.width > slowR.width * 1.8,
+    `${fmt(fastR.width, 1)} m vs ${fmt(slowR.width, 1)} m`)
+
+  // --- the wheels take time to move: no snap left-right ------------------
+  const snapCar = mkCar(8)
+  let yaw0 = snapCar.yaw
+  run(snapCar, 0.05, { throttle: 0, steer: 1, handbrake: false })
+  const early = Math.abs(snapCar.yaw - yaw0) / 0.05
+  const steadyCar = mkCar(8)
+  run(steadyCar, 0.8, { throttle: 0, steer: 1, handbrake: false })
+  const y1 = steadyCar.yaw
+  run(steadyCar, 0.05, { throttle: 0, steer: 1, handbrake: false })
+  const steady = Math.abs(steadyCar.yaw - y1) / 0.05
+  console.log(`       yaw rate 50 ms after a full-lock input: ${fmt(deg(early), 1)}°/s vs ${fmt(deg(steady), 1)}°/s settled`)
+  check('steering ramps in, it does not snap', early < steady * 0.7, `${fmt(deg(early), 1)}°/s vs ${fmt(deg(steady), 1)}°/s`)
+
+  // --- yaw rate is capped by grip (v × yawRate ≤ gripLat) ---------------
+  const capCar = mkCar(40)
+  run(capCar, 0.6, { throttle: 0, steer: 1, handbrake: false })
+  const cy = capCar.yaw
+  run(capCar, 0.05, { throttle: 0, steer: 1, handbrake: false })
+  const latAcc = Math.abs(capCar.yaw - cy) / 0.05 * Math.abs(capCar.speed)
+  console.log(`       lateral acceleration at 40 m/s full lock: ${fmt(latAcc, 1)} m/s² (grip limit ${CONFIG.car.gripLat})`)
+  check('lateral acceleration is capped by the tyres', latAcc < CONFIG.car.gripLat * 1.15,
+    `${fmt(latAcc, 1)} vs ${CONFIG.car.gripLat} m/s²`)
+
+  // --- planted grip turn: almost no slip --------------------------------
+  const planted = mkCar(25)
+  const pR = run(planted, 2, { throttle: 0.4, steer: 1, handbrake: false })
+  check('a normal corner stays planted', deg(pR.peakSlip) < 9, `peak slip ${fmt(deg(pR.peakSlip), 1)}°`)
+
+  // --- handbrake drift: the tail comes out ------------------------------
+  const drift = mkCar(25)
+  run(drift, 0.6, { throttle: 0, steer: 1, handbrake: false }) // get the wheels turned in
+  const dR = run(drift, 1.0, { throttle: 0.3, steer: 1, handbrake: true })
+  console.log(`       handbrake entry: peak slip ${fmt(deg(dR.peakSlip), 1)}°, sliding at ${fmt(deg(Math.abs(drift.slipAngle)), 1)}°, speed ${fmt(drift.speed * 3.6, 0)} km/h`)
+  check('handbrake breaks the rear loose into a slide', dR.peakSlip > 0.3, `peak slip ${fmt(deg(dR.peakSlip), 1)}°`)
+
+  // --- and it can be caught: lift off, straighten, grip returns ----------
+  const recover = mkCar(25)
+  run(recover, 0.6, { throttle: 0, steer: 1, handbrake: false })
+  run(recover, 1.0, { throttle: 0.3, steer: 1, handbrake: true })
+  const slipAtRelease = Math.abs(recover.slipAngle)
+  run(recover, 2.0, { throttle: 0, steer: 0, handbrake: false })
+  console.log(`       after releasing: slip ${fmt(deg(slipAtRelease), 1)}° → ${fmt(deg(Math.abs(recover.slipAngle)), 1)}° in 2 s`)
+  check('a slide is recoverable by lifting off', Math.abs(recover.slipAngle) < slipAtRelease * 0.35 && Math.abs(recover.slipAngle) < 0.12,
+    `${fmt(deg(Math.abs(recover.slipAngle)), 1)}° left`)
+
+  // --- power slide: booting it mid-corner loosens the rear a little ------
+  const power = mkCar(25)
+  run(power, 0.6, { throttle: 0, steer: 1, handbrake: false })
+  const pw = run(power, 1.5, { throttle: 1, steer: 1, handbrake: false })
+  console.log(`       full throttle mid-corner: peak slip ${fmt(deg(pw.peakSlip), 1)}°`)
+  check('full throttle mid-corner loosens the rear (power slide)', pw.peakSlip > 0.12 && pw.peakSlip < 0.9,
+    `peak slip ${fmt(deg(pw.peakSlip), 1)}°`)
+}
+
+// =========================================================================
 // 3. ENTER SEQUENCE
 // =========================================================================
 console.log('\n3. get-in choreography (real CarEntry + real Character)')
@@ -371,18 +463,20 @@ console.log('\n3. get-in choreography (real CarEntry + real Character)')
   const back = []
   entry.startExit({ car, char, scene, ground: flat })
   let t2 = 0
+  let outAt = null // the car keeps rolling after the driver is out
   for (let i = 0; i < 60 * 8; i++) {
     entry.update(DT, { steer: 0 })
     car.step(DT, { throttle: 0, steer: 0, handbrake: true }, cols, flat)
     t2 += DT
     if (back[back.length - 1] !== entry.phase) back.push(entry.phase)
+    if (entry.phase === 'shutOut' && !outAt) outAt = { x: car.x, z: car.z, yaw: car.yaw }
     if (entry.phase === 'idle') break
   }
   console.log('       exit phases: ' + back.join(' → '))
   check('exit ends standing on the kerb',
     entry.phase === 'idle' && char.group.parent === scene && !char.scripted, `phase ${entry.phase}`)
-  const wantX = car.x + CONFIG.car.standSpot.x * Math.cos(car.yaw) + CONFIG.car.standSpot.z * Math.sin(car.yaw)
-  const wantZ = car.z - CONFIG.car.standSpot.x * Math.sin(car.yaw) + CONFIG.car.standSpot.z * Math.cos(car.yaw)
+  const wantX = outAt.x + CONFIG.car.standSpot.x * Math.cos(outAt.yaw) + CONFIG.car.standSpot.z * Math.sin(outAt.yaw)
+  const wantZ = outAt.z - CONFIG.car.standSpot.x * Math.sin(outAt.yaw) + CONFIG.car.standSpot.z * Math.cos(outAt.yaw)
   const dx = Math.hypot(char.group.position.x - wantX, char.group.position.z - wantZ)
   check('lands at the standing spot', dx < 0.15, `${fmt(dx * 100, 1)} cm off`)
   check('seat pose fully released', entry.poseParams.blend < 0.001, `blend ${fmt(entry.poseParams.blend, 3)}`)
