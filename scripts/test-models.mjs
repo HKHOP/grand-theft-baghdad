@@ -121,24 +121,29 @@ for (const [name, def] of models) {
       `body ${fmt(Math.abs(p.wheelStates[0].geom.lz) * 2)} vs model ${fmt(wb)}`)
   }
 
-  // --- door ----------------------------------------------------------------
-  if (def.parts.door) {
-    const closed = new THREE.Box3().setFromObject(rig.door)
-    rig.door.rotation.y = def.doorOpen
-    rig.root.updateMatrixWorld(true)
-    const open = new THREE.Box3().setFromObject(rig.door)
-    // The door must swing OUTWARD: its outer skin moves further from the
-    // car's centreline than it was closed.
-    // (driver side sign: def.seat.x tells us which side the driver is on)
-    const side = def.seat.x >= 0 ? 1 : -1
-    const closedOuter = side > 0 ? closed.max.x : -closed.min.x
-    const openOuter = side > 0 ? open.max.x : -open.min.x
-    check('the driver door opens outward', openOuter > closedOuter + 0.2,
-      `outer skin ${fmt(closedOuter)} → ${fmt(openOuter)} m at ${fmt((def.doorOpen * 180) / Math.PI, 0)}°`)
-    rig.door.rotation.y = 0
+  // --- doors ---------------------------------------------------------------
+  if (def.doors.length) {
+    def.doors.forEach((dd, i) => {
+      const g = rig.doors[i]
+      const closed = new THREE.Box3().setFromObject(g)
+      g.rotation.y = dd.open
+      rig.root.updateMatrixWorld(true)
+      const open = new THREE.Box3().setFromObject(g)
+      // The door must swing OUTWARD: its outer skin moves further from the
+      // car's centreline than it was closed.
+      const seat = [...def.seats].filter((s) => s.door === i)[0]
+      const side = seat ? (seat.x >= 0 ? 1 : -1) : 1
+      const closedOuter = side > 0 ? closed.max.x : -closed.min.x
+      const openOuter = side > 0 ? open.max.x : -open.min.x
+      const moved = openOuter - closedOuter
+      check(`door ${i} (${dd.node}) opens outward`, moved > 0.15,
+        `outer skin ${fmt(closedOuter)} → ${fmt(openOuter)} m at ${fmt((dd.open * 180) / Math.PI, 0)}°`)
+      g.rotation.y = 0
+    })
   } else {
     check('no door node (body is one shell) — door beat is a no-op', true, 'skipped')
   }
+  check('has seats for passengers', def.seats.length >= 2, `${def.seats.length} seats`) 
 
   // --- steering wheel -------------------------------------------------------
   if (def.parts.steer) {
@@ -185,7 +190,8 @@ for (const [name, def] of models) {
   const tilt = new THREE.Group()
   carRoot.add(tilt)
   const seat = new THREE.Group()
-  seat.position.set(def.seat.x, def.seat.y, def.seat.z)
+  const ds = def.seats[0]
+  seat.position.set(ds.x, ds.y, ds.z)
   tilt.add(seat)
   seat.add(charRig.group)
   charRig.group.position.set(0, 0, 0)

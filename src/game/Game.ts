@@ -35,6 +35,9 @@ interface PeerState {
   input: RemoteInput
   /** Client side: the host says this player is sitting in a car. */
   seated?: boolean
+  /** Host side: which car + seat this peer is sitting in (absent = on foot). */
+  car?: number
+  seat?: number
 }
 
 /**
@@ -150,7 +153,8 @@ export function createGame(
   /** World point the camera/HUD/streamer follow: the car we're in, else us. */
   const focus = new THREE.Vector3()
   const updateFocus = () => {
-    if (cars.seated && cars.driving) focus.set(cars.driving.x, cars.driving.y, cars.driving.z)
+    const c = cars.driving ?? (isClient && selfCar !== null ? cars.list[selfCar] : null)
+    if (c) focus.set(c.x, c.y, c.z)
     else focus.copy(local.position)
     return focus
   }
@@ -339,6 +343,9 @@ export function createGame(
   let netJumpQueued = false
   let netInteractQueued = false
   let firstSnapshot = true
+  /** Client: the host says we are riding in this car / seat. */
+  let selfCar: number | null = null
+  let selfSeat = 0
 
   if (options.mode !== 'solo') {
     // Clients never own the cars: the host simulates and streams them.
@@ -365,7 +372,16 @@ export function createGame(
       },
       onRemoteInput: (peerId, inp) => {
         const p = peers.get(peerId)
-        if (p) p.input = inp
+        if (!p) return
+        p.input = inp
+        // Driving input goes straight to the car this player is driving.
+        if (inp.drive) cars.setRemoteDrive(peerId, inp.drive)
+        // Edge-triggered interact (get in / get out of the nearest seat).
+        if (inp.interact) {
+          cars.remoteInteract(peerId, p.char)
+          const s = cars.seatOf(peerId)
+          p.car = s?.car; p.seat = s?.seat
+        }
       },
       onPeerLeft: (peerId) => {
         const p = peers.get(peerId)
@@ -378,7 +394,12 @@ export function createGame(
         if (snap.cars) cars.applyNet(snap.cars)
         const seen = new Set<string>()
         for (const pl of snap.players) {
-          if (pl.id === myNetId) continue // we predict ourselves locally
+          if (pl.id === myNetId) {
+            // Host says we are in a car: ride it (the host owns the seating).
+            selfCar = pl.car ?? null
+            selfSeat = pl.seat ?? 0
+            continue
+          }
           seen.add(pl.id)
           let peer = peers.get(pl.id)
           if (!peer) {
@@ -388,7 +409,9 @@ export function createGame(
             }
           }
           peer.char.name = pl.name
-          peer.seated = pl.seated === true
+          peer.seated = pl.seated === true || pl.car !== undefined
+          peer.car = pl.car
+          peer.seat = pl.seat
           peer.char.setNetworkPose(pl)
         }
         for (const id of [...peers.keys()]) {
@@ -495,14 +518,16 @@ export function createGame(
 
     // Interact (F / pad Y / touch ENTER): get in the nearest car, or get out.
     if (input.consumeInteract()) {
-      const did = cars.tryInteract(local)
-      if (did === 'shove-fail') {
-        hud.subtitle([{ text: 'It will not budge', accent: 'amber' }, ' — try again'])
-      } else if (did === 'shove-ok') {
-        hud.subtitle([{ text: 'Back on its wheels', accent: 'green' }])
-      } else if (did === 'none' && isClient) {
-        // Room v1: the host owns the vehicles, so a client cannot take one.
-        hud.subtitle([{ text: 'Vehicles are host-driven', accent: 'amber' }, ' in this room — ask the host to get in'])
+      if (isClient) {
+        // Client: the host owns the seats — ask and wait for the snapshot.
+        netInteractQueued = true
+      } else {
+        const did = cars.tryInteract(local)
+        if (did === 'shove-fail') {
+          hud.subtitle([{ text: 'It will not budge', accent: 'amber' }, ' — try again'])
+        } else if (did === 'shove-ok') {
+          hud.subtitle([{ text: 'Back on its wheels', accent: 'green' }])
+        }
       }
     }
     const driveKeys = {
@@ -516,7 +541,37 @@ export function createGame(
       // car seat and posed by SeatPose).
       local.setCameraLook(carCam.yaw, carCam.pitch)
       cars.step(dt, local, driveKeys)
+    } else if (isClient && selfCar !== null) {
+      // Client riding in a host-driven car: sit in the seat and follow it.
+      const car = cars.list[selfCar]
+      if (car) {
+        const anchor = car.seatAnchor(selfSeat)
+        if (local.group.parent !== anchor) {
+          anchor.add(local.group)
+          local.group.position.set(0, 0, 0)
+          local.group.rotation.set(0, 0, 0)
+          local.clearSeatPose()
+        }
+        const sd = car.rig.def.seats[selfSeat]
+        local.setCameraLook(carCam.yaw, carCam.pitch)
+        local.animateSeat(dt, {
+          blend: 1, tuck: 0, reach: 0, twist: 0, steer: car.steerAngle, lean: 0.06,
+          driver: sd?.driver === true,
+        }, car.rig.def)
+      }
+      cars.step(dt, local, driveKeys)
     } else {
+      if (local.group.parent !== scene && isClient) {
+        // We just got out (host said so): drop back onto the ground where we
+        // were sitting (the rig root is at the seat's world position).
+        const wp = new THREE.Vector3()
+        local.group.getWorldPosition(wp)
+        scene.add(local.group)
+        local.clearSeatPose()
+        local.group.position.set(wp.x, ground(wp.x, wp.z, wp.y), wp.z)
+        local.group.rotation.set(0, local.yaw, 0)
+        local.velocity.set(0, 0, 0)
+      }
       // Head tracks where the camera looks (clamped + smoothed in Character).
       local.setCameraLook(cam.yaw, cam.pitch)
       cam.moveToWorld(input.state.moveX, input.state.moveZ, wish)
@@ -525,7 +580,8 @@ export function createGame(
     }
 
     sessionTime += dt
-    kmh = cars.seated ? cars.speedKmh : Math.hypot(local.velocity.x, local.velocity.z) * 3.6
+    const rideCar = cars.driving ?? (isClient && selfCar !== null ? cars.list[selfCar] : null)
+    kmh = rideCar ? Math.abs(rideCar.speed) * 3.6 : Math.hypot(local.velocity.x, local.velocity.z) * 3.6
     if (kmh > topKmh) topKmh = kmh
     updateFocus()
     distance += Math.hypot(focus.x - prevX, focus.z - prevZ)
@@ -534,7 +590,27 @@ export function createGame(
 
     if (isHost) {
       // Authoritative simulation of every remote player from their inputs.
-      for (const p of peers.values()) {
+      for (const [id, p] of peers) {
+        // Which car + seat the host has them in (kept in sync with Cars).
+        const s = cars.seatOf(id)
+        p.car = s?.car; p.seat = s?.seat
+        p.seated = !!s
+        if (s) {
+          // Riding: parent to the seat anchor and hold the seated pose.
+          const anchor = s.carObj.seatAnchor(s.seat)
+          if (p.char.group.parent !== anchor) {
+            anchor.add(p.char.group)
+            p.char.group.position.set(0, 0, 0)
+            p.char.group.rotation.set(0, 0, 0)
+            p.char.clearSeatPose()
+          }
+          const sd = s.carObj.rig.def.seats[s.seat]
+          p.char.animateSeat(dt, {
+            blend: 1, tuck: 0, reach: 0, twist: 0, steer: s.carObj.steerAngle, lean: 0.06,
+            driver: sd?.driver === true,
+          }, s.carObj.rig.def)
+          continue
+        }
         cameraRelativeWish(p.input.moveX, p.input.moveZ, p.input.camYaw, wish)
         p.char.setCameraLook(p.input.camYaw, p.input.camPitch)
         p.char.step(dt, wish, p.input.run, p.input.jump, p.input.jumpHeld)
@@ -545,11 +621,18 @@ export function createGame(
       snapTimer += dt
       if (snapTimer >= 1 / CONFIG.network.snapshotRate) {
         snapTimer = 0
+        const mySeat = cars.seatOf('host')
         mp?.broadcast({
           t: 'snap', tick: Date.now(),
           players: [
-            { id: 'host', name: options.playerName, ...local.pose() },
-            ...[...peers.entries()].map(([id, p]) => ({ id, name: p.char.name, ...p.char.pose() })),
+            {
+              id: 'host', name: options.playerName, ...local.pose(),
+              ...(mySeat ? { car: mySeat.car, seat: mySeat.seat } : {}),
+            },
+            ...[...peers.entries()].map(([id, p]) => ({
+              id, name: p.char.name, ...p.char.pose(),
+              ...(p.car !== undefined ? { car: p.car, seat: p.seat } : {}),
+            })),
           ],
           cars: cars.netState(),
         })
@@ -559,13 +642,21 @@ export function createGame(
       // puppet to the seat and drive it with the same seated pose we use
       // for ourselves (hands on the rim, turning with the wheel).
       for (const [peerId, p] of peers) {
-        const car = p.seated ? cars.carForDriver(peerId) : null
+        const car = p.car !== undefined ? cars.list[p.car] : null
         if (car) {
-          if (p.char.group.parent !== car.rig.seat) car.rig.seat.add(p.char.group)
-          p.char.group.position.set(0, 0, 0)
-          p.char.group.rotation.set(0, 0, 0)
-          p.char.yaw = 0
-          p.char.animateSeat(dt, { blend: 1, tuck: 0, reach: 0, twist: 0, steer: car.steerAngle, lean: 0.06 }, car.rig.def)
+          const seat = p.seat ?? 0
+          const anchor = car.seatAnchor(seat)
+          if (p.char.group.parent !== anchor) {
+            anchor.add(p.char.group)
+            p.char.group.position.set(0, 0, 0)
+            p.char.group.rotation.set(0, 0, 0)
+            p.char.clearSeatPose()
+          }
+          const sd = car.rig.def.seats[seat]
+          p.char.animateSeat(dt, {
+            blend: 1, tuck: 0, reach: 0, twist: 0, steer: car.steerAngle, lean: 0.06,
+            driver: sd?.driver === true,
+          }, car.rig.def)
         } else {
           if (p.char.group.parent !== scene) scene.add(p.char.group)
           p.char.updateRemote(dt)
@@ -626,8 +717,9 @@ export function createGame(
 
     // Camera: chase the car while aboard, the character on foot. The
     // hand-off carries the look direction across so the view never whips.
-    const car = cars.driving
-    const inCarView = cars.inVehicle && car !== null
+    const clientCar = isClient && selfCar !== null ? cars.list[selfCar] : null
+    const car = cars.driving ?? clientCar
+    const inCarView = (cars.inVehicle || clientCar !== null) && car !== null
     if (inCarView && !wasInCar) carCam.snap(car!)
     if (!inCarView && wasInCar) {
       cam.yaw = carCam.yaw
@@ -640,12 +732,17 @@ export function createGame(
     snapCam = false
 
     // Vehicle prompt: only when there is something to get into / out of.
-    const promptText = cars.entry.driving ? 'Exit car'
-      : (!cars.entry.active && cars.candidate?.flipped) ? 'Push car upright'
-      : (!cars.entry.active && cars.candidate) ? `Enter ${cars.candidate.type.label.toLowerCase()}` : null
+    const candCar = cars.candidate ? cars.list[cars.candidate.car] : null
+    const candSeat = cars.candidate ? candCar?.rig.def.seats[cars.candidate.seat] : null
+    const aboard = cars.entry.driving || (isClient && selfCar !== null)
+    const promptText = aboard ? 'Exit car'
+      : (!cars.entry.active && candCar?.flipped) ? 'Push car upright'
+      : (!cars.entry.active && candCar && candSeat)
+        ? (candSeat.driver ? `Drive the ${candCar.type.label.toLowerCase()}` : 'Get in')
+        : null
     hud.setPrompt(promptText ? (isTouch ? '' : 'F') : null, promptText ?? '')
     touch?.setAction(promptText
-      ? (cars.entry.driving ? 'EXIT' : cars.candidate?.flipped ? 'LIFT' : 'ENTER') : null)
+      ? (aboard ? 'EXIT' : candCar?.flipped ? 'LIFT' : 'ENTER') : null)
     // Ear = camera: footsteps are panned from wherever the view is looking.
     camera.getWorldDirection(audDir)
     sfx.setListener(
@@ -660,8 +757,8 @@ export function createGame(
     }
     hud.update(dt, {
       x: focus.x, z: focus.z,
-      yaw: cars.seated ? carCam.yaw : local.yaw,
-      camYaw: cars.seated ? carCam.yaw : cam.yaw,
+      yaw: aboard ? carCam.yaw : local.yaw,
+      camYaw: aboard ? carCam.yaw : cam.yaw,
       kmh,
       gear: cars.driveInfo.gear,
       rpm: cars.driveInfo.rpm,

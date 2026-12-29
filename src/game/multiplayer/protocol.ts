@@ -5,9 +5,11 @@ import type { NetworkPose } from '../character/Character'
 export interface CarNet {
   id: number
   x: number; y: number; z: number; yaw: number
-  /** Forward speed (m/s), front-wheel angle (rad), door 0…1, engine on. */
-  speed: number; steer: number; door: number
+  /** Forward speed (m/s), front-wheel angle (rad), engine on. */
+  speed: number; steer: number
   engine: boolean
+  /** Door openings 0…1, one per door on the model. */
+  doors: number[]
   /** Lamp levels 0…1: brake lights and headlights. */
   brake: number; head: number
   /** Body roll (rad): a flipped car has to look flipped to everyone. */
@@ -17,8 +19,8 @@ export interface CarNet {
   /** Current gear (0 = reverse) and engine rpm fraction 0…1. */
   gear: number
   rpm: number
-  /** Player id in the driver's seat, or '' when the car is empty. */
-  driver: string
+  /** Player id in each seat, '' when that seat is free. */
+  seats: string[]
 }
 
 export type ClientToHost =
@@ -31,7 +33,15 @@ export type ClientToHost =
 
 export type HostToClient =
   | { t: 'welcome'; yourId: string }
-  | { t: 'snap'; tick: number; players: Array<{ id: string; name: string; seated?: boolean } & NetworkPose>; cars?: CarNet[] }
+  | {
+      t: 'snap'; tick: number
+      players: Array<{
+        id: string; name: string; seated?: boolean
+        /** Host: which car + seat this player is in (absent on foot). */
+        car?: number; seat?: number
+      } & NetworkPose>
+      cars?: CarNet[]
+    }
 
 export interface RemoteInput {
   moveX: number; moveZ: number; camYaw: number; camPitch: number; run: boolean; jump: boolean; jumpHeld: boolean

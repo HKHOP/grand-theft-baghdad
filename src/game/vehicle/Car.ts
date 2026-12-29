@@ -25,8 +25,8 @@ export class Car {
   readonly type: VehicleType
   /** Headlight level 0…1 (a day/night cycle drives this). */
   headlights = 0
-  /** Door opening 0 (shut) … 1 (fully open) — driven by the entry script. */
-  doorOpen = 0
+  /** Door openings 0 (shut) … 1 (fully open), one per CarModelDef.doors entry. */
+  doorsOpen: number[] = []
   /** Smoothed brake-lamp level 0…1 (the pedal is a switch, the lamp is not). */
   private brakeLevel = 0
   /** Landing dip (0..1) — visual suspension squash, decays quickly. */
@@ -66,6 +66,7 @@ export class Car {
     this.p = new CarPhysics(this.type.handling, wheels, {
       halfWidth: halfW, halfLength: halfL, bodyHeight: bodyH,
     })
+    this.doorsOpen = new Array(rig.def.doors.length).fill(0)
   }
 
   // ---- simulation state, forwarded -----------------------------------------
@@ -79,6 +80,17 @@ export class Car {
   set yaw(v: number) { this.p.yaw = v }
   get speed() { return this.p.speed }
   set speed(v: number) { this.p.setSpeed(v) }
+  /** Open/close one door (index into CarModelDef.doors). */
+  setDoor(i: number, v: number) {
+    if (i < 0 || i >= this.rig.doors.length) return
+    this.doorsOpen[i] = THREE.MathUtils.clamp(v, 0, 1)
+  }
+  /** Seat anchor (rider rig root is parented here). */
+  seatAnchor(i: number): THREE.Group {
+    const n = this.rig.seats.length
+    const k = Math.max(0, Math.min(n - 1, Math.floor(i) || 0))
+    return this.rig.seats[k]
+  }
   /** Front/rear wheel slip (0..1) — tyre smoke / skid marks. */
   get wheelSkid() { return this.p.wheelStates.map((w) => w.skid) }
   get steerAngle() { return this.p.steerAngle }
@@ -197,7 +209,9 @@ export class Car {
     // roll is rotation about its forward axis (+ = leaning right).
     r.tilt.rotation.set(p.pitch, 0, p.roll)
     r.tilt.position.y = -this.landSquash * 0.14
-    r.door.rotation.y = C.anchors.doorOpen * this.doorOpen
+    for (let i = 0; i < r.doors.length && i < r.def.doors.length; i++) {
+      r.doors[i].rotation.y = r.def.doors[i].open * (this.doorsOpen[i] ?? 0)
+    }
     r.steer.rotation.z = p.steerAngle * 2.4
 
     const sc = r.def?.norm?.scale || 1

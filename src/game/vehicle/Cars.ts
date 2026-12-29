@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { CONFIG, standSpotOf } from '../config'
+import { CONFIG, seatStandSpot, driverSeatIndex } from '../config'
 import type { Character } from '../character/Character'
 import type { BoxCollider } from '../world/types'
 import { Car } from './Car'
@@ -26,31 +26,59 @@ export interface DriveKeys {
   run: boolean
 }
 
+/** A seating spot: which car (index into `list`) and which seat in it. */
+export interface SeatRef {
+  car: number
+  seat: number
+}
+
 const C = CONFIG.car
 
 /** What pressing Interact actually did (the HUD narrates it). */
 export type InteractResult = 'none' | 'enter' | 'exit' | 'shove-ok' | 'shove-fail'
 
+/** A door being animated (remote players get a simple open/close swing). */
+interface DoorAnim {
+  car: number
+  door: number
+  t: number
+  dur: number
+  from: number
+  to: number
+}
+
 /**
- * Owns every vehicle in the world plus the local player's enter/exit
- * choreography. One car per CONFIG.car.spawns entry, each with its own
- * GTA V handling class (vehicle/vehicleTypes.ts).
+ * Owns every vehicle in the world, who is sitting where, and the local
+ * player's enter/exit choreography.
+ *
+ * Seats: every model has up to four (CONFIG.car.models[x].seats). Pressing
+ * Interact near a car picks the FREE seat whose door is closest to you — so
+ * you walk up to the driver's door and drive, or to a passenger door and ride.
+ * The host owns the seats: a seated player is parented to the seat anchor of
+ * the car, and (in a room) their driving input drives it for everyone.
  */
 export class Cars {
   list: Car[] = []
   entry = new CarEntry()
   /** The car the local player is currently in (null = on foot). */
   driving: Car | null = null
-  /** Nearest usable car this frame (for the interaction prompt). */
-  candidate: Car | null = null
+  /** Which seat of that car the local player took. */
+  seatIndex = 0
+  /** Nearest free seat this frame (for the interaction prompt). */
+  candidate: SeatRef | null = null
   loaded = false
   /**
    * Client mode: the host owns the cars, so this side only replays the
    * snapshot (no local physics, no getting in).
    */
   remote = false
-  /** Network id of whoever is in our car ('' = empty, 'host' = the host). */
-  driverId = ''
+
+  /** Player id per seat per car ('' = free). Host authoritative. */
+  private occ: string[][] = []
+  /** Remote players' driving inputs (host): playerId → drive. */
+  private remoteDrive = new Map<string, { throttle: number; steer: number; handbrake: boolean }>()
+  /** Pending door animations (remote enter / exit). */
+  private doorAnims: DoorAnim[] = []
 
   constructor(private env: CarsOptions) {}
 
@@ -68,87 +96,187 @@ export class Cars {
       this.env.scene.add(rigs[i].root)
       this.list.push(car)
     }
+    this.ensureOcc()
   }
 
-  /** Nearest car whose driver's door is inside interact reach. */
-  nearest(x: number, z: number): Car | null {
-    let best: Car | null = null
+  /** Make sure the occupancy table matches the car list. */
+  private ensureOcc() {
+    while (this.occ.length < this.list.length) {
+      const car = this.list[this.occ.length]
+      this.occ.push(new Array(car.rig.def.seats.length).fill(''))
+    }
+  }
+
+  /** Occupant of a seat ('' = free). */
+  occupant(ci: number, seat: number): string {
+    this.ensureOcc()
+    return this.occ[ci]?.[seat] ?? ''
+  }
+
+  /** Where a player is sitting, or null when on foot. */
+  seatOf(playerId: string): (SeatRef & { carObj: Car }) | null {
+    this.ensureOcc()
+    for (let ci = 0; ci < this.list.length; ci++) {
+      const row = this.occ[ci]
+      if (!row) continue
+      const si = row.indexOf(playerId)
+      if (si >= 0) return { car: ci, seat: si, carObj: this.list[ci] }
+    }
+    return null
+  }
+
+  /**
+   * Nearest FREE seat to a point: each seat is measured at its own door-side
+   * standing spot, so walking up to the passenger door gives the passenger
+   * seat, the driver's door gives the driver's, and a full front gives the
+   * back. Returns null when nothing is in reach.
+   */
+  nearestSeat(x: number, z: number): (SeatRef & { dist: number }) | null {
+    this.ensureOcc()
+    let best: (SeatRef & { dist: number }) | null = null
     let bestD = C.enterRange
-    for (const car of this.list) {
-      // Measure to the driver's door (each model has its own stand spot).
+    for (let ci = 0; ci < this.list.length; ci++) {
+      const car = this.list[ci]
+      const def = car.rig.def
       const s = Math.sin(car.yaw), c = Math.cos(car.yaw)
-      const spot = standSpotOf(car.rig.def)
-      const dx = x - (car.x + spot.x * c + spot.z * s)
-      const dz = z - (car.z - spot.x * s + spot.z * c)
-      const d = Math.hypot(dx, dz)
-      if (d < bestD) { bestD = d; best = car }
+      for (let si = 0; si < def.seats.length; si++) {
+        if (this.occupant(ci, si)) continue
+        const spot = seatStandSpot(def, si)
+        const wx = car.x + spot.x * c + spot.z * s
+        const wz = car.z - spot.x * s + spot.z * c
+        const d = Math.hypot(x - wx, z - wz)
+        if (d < bestD) { bestD = d; best = { car: ci, seat: si, dist: d } }
+      }
     }
     return best
   }
 
-  /** Interact pressed: get in the nearest car, or get out of the one we're in. */
+  /** Interact pressed: get in the nearest free seat, or get out of ours. */
   tryInteract(char: Character, playerId = 'host'): InteractResult {
     if (this.remote) return 'none' // the host owns the cars in a room
     if (this.entry.driving && this.driving) {
-      this.entry.startExit({ car: this.driving, char, scene: this.env.scene, ground: this.env.ground })
+      this.entry.startExit({
+        car: this.driving, char, scene: this.env.scene, ground: this.env.ground, seat: this.seatIndex,
+      })
       return 'exit'
     }
     if (this.entry.active) return 'none' // mid-sequence: ignore
-    const car = this.nearest(char.position.x, char.position.z)
-    if (!car) return 'none'
+    const hit = this.nearestSeat(char.position.x, char.position.z)
+    if (!hit) return 'none'
+    const car = this.list[hit.car]
     if (car.flipped || car.rightingUp) {
-      // On its roof: you cannot get in — you shove it. A shove is a TRY: it
-      // only works if the car rolls over the balance point.
+      // On its roof: you cannot get in — you shove it. A shove is a TRY.
       return car.tryRightUp() ? 'shove-ok' : 'shove-fail'
     }
     this.driving = car
-    this.driverId = playerId
-    this.entry.startEnter({ car, char, scene: this.env.scene, ground: this.env.ground })
+    this.seatIndex = hit.seat
+    this.occ[hit.car][hit.seat] = playerId
+    this.entry.startEnter({
+      car, char, scene: this.env.scene, ground: this.env.ground, seat: hit.seat,
+    })
     return 'enter'
+  }
+
+  /**
+   * Host side: a remote player asked to get in / out. No choreography for
+   * them — they are snapped into the seat and the door is swung open and shut
+   * so everyone sees it happen.
+   */
+  remoteInteract(playerId: string, char: Character) {
+    const seated = this.seatOf(playerId)
+    if (seated) {
+      const ci = seated.car
+      const car = seated.carObj
+      this.occ[ci][seated.seat] = ''
+      const def = car.rig.def
+      const sd = def.seats[seated.seat] ?? def.seats[0]
+      const spot = seatStandSpot(def, seated.seat)
+      const s = Math.sin(car.yaw), c = Math.cos(car.yaw)
+      const wx = car.x + spot.x * c + spot.z * s
+      const wz = car.z - spot.x * s + spot.z * c
+      this.env.scene.add(char.group)
+      char.group.position.set(wx, this.env.ground(wx, wz), wz)
+      char.group.rotation.set(0, car.yaw + Math.atan2(sd.x - spot.x, sd.z - spot.z), 0)
+      char.yaw = char.group.rotation.y
+      char.velocity.set(0, 0, 0)
+      char.scripted = false
+      char.clearSeatPose()
+      this.swingDoor(ci, sd.door, 1, 0, 0.45)
+      // engine off if the driver left
+      if (driverSeatIndex(def) === seated.seat) car.engineOn = false
+      return
+    }
+    const hit = this.nearestSeat(char.position.x, char.position.z)
+    if (!hit) return
+    const car = this.list[hit.car]
+    if (car.flipped || car.rightingUp) return
+    const def = car.rig.def
+    const sd = def.seats[hit.seat] ?? def.seats[0]
+    this.occ[hit.car][hit.seat] = playerId
+    car.seatAnchor(hit.seat).add(char.group)
+    char.group.position.set(0, 0, 0)
+    char.group.rotation.set(0, 0, 0)
+    char.velocity.set(0, 0, 0)
+    char.scripted = true
+    char.clearSeatPose()
+    if (sd.driver) car.engineOn = true
+    // door: closed → open → closed over a beat
+    this.swingDoor(hit.car, sd.door, 0, 1, 0.3)
+    this.swingDoor(hit.car, sd.door, 1, 0, 0.45, 0.6)
+  }
+
+  /** The remote player's driving input (host). */
+  setRemoteDrive(playerId: string, d: { throttle: number; steer: number; handbrake: boolean } | null) {
+    if (d) this.remoteDrive.set(playerId, d)
+    else this.remoteDrive.delete(playerId)
+  }
+
+  /** Queue a door swing (door index 0..3; null = seat has no door). */
+  private swingDoor(ci: number, door: number | null, from: number, to: number, dur: number, delay = 0) {
+    if (door === null) return
+    this.doorAnims = this.doorAnims.filter((a) => !(a.car === ci && a.door === door))
+    this.doorAnims.push({ car: ci, door, t: -delay, dur, from, to })
   }
 
   /** Host → clients: every car's authoritative state for a snapshot. */
   netState(): CarNet[] {
+    this.ensureOcc()
     return this.list.map((car, id) => ({
       id,
       x: car.x, y: car.y, z: car.z, yaw: car.yaw,
       speed: car.speed, steer: car.steerAngle,
-      door: car.doorOpen, engine: car.engineOn,
+      doors: car.doorsOpen.slice(),
+      engine: car.engineOn,
       brake: car.brakeLamps, head: car.headlights, roll: car.rollAngle,
       pitch: car.pitchAngle, gear: car.gear, rpm: car.rpm,
-      driver: car === this.driving ? this.driverId : '',
+      seats: (this.occ[id] ?? []).slice(),
     }))
   }
 
-  /** Which car a network player is sitting in (client side). */
-  carForDriver(playerId: string): Car | null {
-    const i = this.netDrivers.indexOf(playerId)
-    return i >= 0 ? (this.list[i] ?? null) : null
-  }
-  private netDrivers: string[] = []
-
   /** Client: adopt the host's car states verbatim. */
   applyNet(states: readonly CarNet[]) {
-    this.netDrivers = states.map((s) => s.driver)
     for (const s of states) {
       const car = this.list[s.id]
       if (!car) continue
       car.setNetState(s.x, s.y, s.z, s.yaw, s.speed)
-      car.doorOpen = s.door
+      for (let i = 0; i < s.doors.length; i++) car.setDoor(i, s.doors[i])
       car.engineOn = s.engine
       car.setLampLevels(s.brake, s.head)
       car.setRoll(s.roll, s.pitch)
       car.setDrive(s.gear, s.rpm, s.steer)
       car.syncRig()
+      // Seat occupancy (ids) so clients know who rides where.
+      if (!this.occ[s.id]) this.occ[s.id] = new Array(car.rig.def.seats.length).fill('')
+      for (let i = 0; i < this.occ[s.id].length; i++) this.occ[s.id][i] = s.seats[i] ?? ''
     }
   }
 
   /**
-   * Advance every car. Handles the local player's choreography and driving
-   * when they are in one, resolves car-vs-car collisions, and keeps the
-   * parked cars solid to pedestrians.
+   * Advance every car. The local player's entry runs its choreography; the
+   * driver's input (ours, or a remote player's on the host) steers the car.
    */
-  step(dt: number, char: Character, keys: DriveKeys) {
+  step(dt: number, char: Character, keys: DriveKeys, localId = 'host') {
+    this.ensureOcc()
     if (this.remote) {
       // Client: the host already moved them; just keep them solid to walkers.
       this.candidate = null
@@ -161,29 +289,46 @@ export class Cars {
     const surf = this.env.surface
     const env = this.env
 
-    // --- the local player's car (choreography + driving) ------------------
+    // --- the local player's choreography -----------------------------------
     if (this.entry.active && this.driving) {
-      const car = this.driving
-      const steerInput = keys.moveX
-      this.entry.update(dt, { steer: car.steerAngle })
-      if (this.entry.driving && car.engineOn) {
-        car.step(dt, {
-          throttle: -keys.moveZ, // moveZ = -1 is "forward" in the walk controller
-          steer: steerInput,
-          handbrake: keys.handbrake,
-        }, env.colliders, env.ground, surf, ignore)
-      } else {
-        // Parked / mid-animation: no throttle, but the body still settles
-        // onto the ground (suspension + tilt) and the rig follows.
-        car.step(dt, { throttle: 0, steer: 0, handbrake: true }, env.colliders, env.ground, surf, ignore)
+      this.entry.update(dt, { steer: this.driving.steerAngle })
+      if (!this.entry.active) {
+        // finished walking away (or the sequence was cancelled)
+        if (!this.entry.seated) {
+          const ci = this.list.indexOf(this.driving)
+          if (ci >= 0 && this.occ[ci]?.[this.seatIndex] === localId) this.occ[ci][this.seatIndex] = ''
+          this.driving = null
+        }
       }
-      if (!this.entry.active) this.driving = null
     }
 
-    // --- every other car --------------------------------------------------
-    for (const car of this.list) {
-      if (car === this.driving) continue
-      car.step(dt, { throttle: 0, steer: 0, handbrake: true }, env.colliders, env.ground, surf, ignore)
+    // --- every car: pick its driver and step the physics --------------------
+    for (let ci = 0; ci < this.list.length; ci++) {
+      const car = this.list[ci]
+      const def = car.rig.def
+      const drvSeat = driverSeatIndex(def)
+      const driverId = this.occupant(ci, drvSeat)
+      let inp = { throttle: 0, steer: 0, handbrake: true }
+      const localDriving = this.driving === car && this.entry.driving && this.seatIndex === drvSeat
+      if (localDriving && car.engineOn) {
+        inp = { throttle: -keys.moveZ, steer: keys.moveX, handbrake: keys.handbrake }
+      } else if (driverId && driverId !== localId) {
+        const d = this.remoteDrive.get(driverId)
+        if (d && car.engineOn) inp = d
+      }
+      car.step(dt, inp, env.colliders, env.ground, surf, ignore)
+    }
+
+    // --- door swings for remote players ------------------------------------
+    if (this.doorAnims.length) {
+      for (const a of this.doorAnims) {
+        a.t += dt
+        if (a.t < 0) continue
+        const u = Math.min(1, a.t / a.dur)
+        const e = u * u * (3 - 2 * u)
+        this.list[a.car]?.setDoor(a.door, a.from + (a.to - a.from) * e)
+      }
+      this.doorAnims = this.doorAnims.filter((a) => a.t < a.dur)
     }
 
     // --- car vs car -------------------------------------------------------
@@ -192,8 +337,8 @@ export class Cars {
     // --- pedestrians get out of the way (or get knocked) ------------------
     if (char) this.knockCharacter(char)
 
-    if (!this.entry.active) {
-      this.candidate = this.nearest(char.position.x, char.position.z)
+    if (!this.entry.active && !this.driving) {
+      this.candidate = this.nearestSeat(char.position.x, char.position.z)
     } else {
       this.candidate = null
     }
@@ -279,15 +424,18 @@ export class Cars {
         scene.add(char.group)
         if (car) {
           const s = Math.sin(car.yaw), c = Math.cos(car.yaw)
-          const spot = standSpotOf(car.rig.def)
-          const lx = spot.x, lz = spot.z
-          char.group.position.set(car.x + lx * c + lz * s, this.env.ground(car.x, car.z), car.z - lx * s + lz * c)
+          const spot = seatStandSpot(car.rig.def, this.seatIndex)
+          char.group.position.set(car.x + spot.x * c + spot.z * s, this.env.ground(car.x, car.z), car.z - spot.x * s + spot.z * c)
         }
       }
       char.yaw = car ? car.yaw : char.yaw
       char.clearSeatPose()
     }
-    if (car) car.doorOpen = 0
+    if (car) {
+      const ci = this.list.indexOf(car)
+      if (ci >= 0 && this.occ[ci]) this.occ[ci][this.seatIndex] = ''
+      for (let i = 0; i < car.doorsOpen.length; i++) car.setDoor(i, 0)
+    }
     this.entry.cancel()
     this.driving = null
   }
@@ -327,6 +475,9 @@ export class Cars {
     this.list.length = 0
     this.driving = null
     this.entry.cancel()
+    this.occ = []
+    this.remoteDrive.clear()
+    this.doorAnims = []
   }
 }
 
@@ -409,4 +560,3 @@ function footprintOffsets(car: Car): number[] {
   }
   return f
 }
-

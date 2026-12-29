@@ -69,6 +69,21 @@ the network session, returning to the menu.
 | Enter / exit vehicle | F | Get in / out of the nearest car |
 | Fly (debug) | F2 | Toggle free flight |
 
+### Vehicles & seats (multiplayer)
+
+Every model has up to four **seats** (`CarModelDef.seats`) and up to four
+**doors** (`CarModelDef.doors`). Walk up to any door and press **F**: the
+closest FREE seat to where you stand is taken (driver's door → driver,
+passenger door → passenger, full front → back), the seat's door swings open,
+you climb in, and — driver only — the hand goes to the START button.
+
+In a room the **host owns the cars and the seating**: a seated player is
+parented to their seat anchor, shows the seated pose to everyone, and the
+host applies that player's driving input to the car. Snapshots carry per-car
+`seats` (player ids) and `doors` (0..1) so clients see who rides where and
+animate the doors. Clients press F to ask the host for a seat; the host seats
+them and every client parents the puppet to the right seat anchor.
+
 ### Ragdoll
 
 R (or a car hitting you at speed) knocks the body into a 15-joint

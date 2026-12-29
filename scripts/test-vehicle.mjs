@@ -82,14 +82,15 @@ function mockRig(type, wheels = { wheelBase: 3.04, track: 1.7, radius: 0.373 }) 
   const seat = new THREE.Group()
   tilt.add(door, steer, seat)
   return {
-    root, tilt, door, steer, seat, wheels: [],
+    root, tilt, doors: [], steer, seats: [seat], wheels: [],
     gripL: new THREE.Vector3(), gripR: new THREE.Vector3(), starter: new THREE.Vector3(),
     lights: { brake: [], head: [] },
     def: {
       glb: type, type,
       norm: { rotY: 0, scale: 1, x: 0, y: 0, z: 0 },
       wheels,
-      seat: { x: 0.39, y: 0, z: 0 }, doorHinge: null, doorOpen: -1.05,
+      seats: [{ x: 0.39, y: 0, z: 0, door: null, driver: true }],
+      doors: [],
       steer: { x: 0, y: 0, z: 0 }, steerAxis: [0, 0, 1], steerRim: 0.17, gripL: 0, gripR: 0,
       starter: { x: 0, y: 0, z: 0 }, lamps: { brake: [], head: [] },
     },

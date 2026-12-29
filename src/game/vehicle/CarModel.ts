@@ -41,12 +41,12 @@ export interface CarLights {
 export interface CarRig {
   root: THREE.Group
   tilt: THREE.Group
-  /** rotation.y = door angle. On a model with no door node this is a stub. */
-  door: THREE.Group
+  /** Door pivots, one per CarModelDef.doors entry: rotation.y opens them. */
+  doors: THREE.Group[]
   /** rotation.z = steering wheel angle about its own axis. */
   steer: THREE.Group
-  /** Driver anchor: the character's rig root is parented here. */
-  seat: THREE.Group
+  /** Seat anchors, one per CarModelDef.seats entry: a rider's rig is parented here. */
+  seats: THREE.Group[]
   wheels: Array<{ pivot: THREE.Group; spin: THREE.Group; front: boolean; rest: number }>
   gripL: THREE.Vector3
   gripR: THREE.Vector3
@@ -143,7 +143,8 @@ export function buildCarRig(src: THREE.Object3D, def: CarModelDef): {
   // Grab every named part BEFORE detaching any — a detached object is no
   // longer reachable with getObjectByName().
   const P = def.parts
-  const rawNames = [P.body, P.door, P.steer, ...(P.wheels ?? [])].filter((n): n is string => !!n)
+  const doorNames = def.doors.map((d) => d.node).filter((n): n is string => !!n)
+  const rawNames = [P.body, P.steer, ...doorNames, ...(P.wheels ?? [])].filter((n): n is string => !!n)
   const parts: Record<string, THREE.Object3D> = {}
   for (const n of rawNames) {
     const o = src.getObjectByName(n)
@@ -178,50 +179,25 @@ export function buildCarRig(src: THREE.Object3D, def: CarModelDef): {
   const bodyNode = P.body ? parts[P.body] : null
   if (bodyNode) norm.add(bodyNode)
 
-  // --- door ------------------------------------------------------------
-  const door = new THREE.Group()
-  door.name = 'car-door'
-  // A model's door is either ONE named node, or a "~tok,tok" filter that
-  // gathers a whole door's worth of trim nodes (the Kia splits it over 56).
-  const doorNodes: THREE.Object3D[] = []
-  if (P.door && P.door.startsWith('~')) {
-    const toks = P.door.slice(1).split(',')
-    src.traverse((o) => {
-      if (!o.name || !toks.every((t) => o.name.includes(t))) return
-      // Only the outermost match, so nothing is added twice.
-      let p: THREE.Object3D | null = o.parent
-      while (p) {
-        const nm = p.name
-        if (nm && toks.every((t) => nm.includes(t))) return
-        p = p.parent
-      }
-      doorNodes.push(o)
-    })
-  } else if (P.door && parts[P.door]) {
-    doorNodes.push(parts[P.door])
-  }
-  if (doorNodes.length) {
-    // Hinge: front-outer corner of the gathered geometry, in its own units.
-    let hinge = def.doorHinge
-    if (!hinge) {
-      const box = new THREE.Box3()
-      for (const n of doorNodes) box.expandByObject(n)
-      const front = def.norm.rotY === 0 ? box.max.z : box.min.x
-      const outer = def.norm.rotY === 0 ? box.max.x : box.min.z // driver's door
-      hinge = { x: box.min.x, z: front }
-      if (def.norm.rotY !== 0) hinge = { x: front, z: outer }
+  // --- doors ------------------------------------------------------------
+  // One pivot per CarModelDef.doors entry. A model that ships no movable
+  // doors still gets empty pivots so cloning / syncRig can index them.
+  const doors: THREE.Group[] = []
+  def.doors.forEach((dd, i) => {
+    const g = new THREE.Group()
+    g.name = `car-door-${i}`
+    const key = dd.node
+    const node = key ? parts[key] ?? src.getObjectByName(key) : null
+    if (node) {
+      if (!key || !parts[key]) detach(node)
+      g.position.set(dd.hinge.x, 0, dd.hinge.z)
+      node.position.x -= dd.hinge.x
+      node.position.z -= dd.hinge.z
+      g.add(node)
     }
-    for (const n of doorNodes) detach(n)
-    door.position.set(hinge.x, 0, hinge.z)
-    for (const n of doorNodes) {
-      n.position.x -= hinge.x
-      n.position.z -= hinge.z
-      door.add(n)
-    }
-  }
-  // Always in the tree: a model with no door node still needs the named
-  // pivot to exist, or cloning the rig loses it and Car.syncRig throws.
-  norm.add(door)
+    norm.add(g)
+    doors.push(g)
+  })
 
   // --- steering wheel ----------------------------------------------------
   const steerPivot = new THREE.Group()
@@ -243,11 +219,14 @@ export function buildCarRig(src: THREE.Object3D, def: CarModelDef): {
   // driver's hands are solved in), so the pivot hangs off `tilt`, not `norm`.
   tilt.add(steerPivot)
 
-  // --- driver anchor (NOT under the scaled frame: the character rides it) -
-  const seat = new THREE.Group()
-  seat.name = 'car-seat'
-  seat.position.set(def.seat.x, def.seat.y, def.seat.z)
-  tilt.add(seat)
+  // --- seat anchors (NOT under the scaled frame: the rider rides them) ----
+  const seats: THREE.Group[] = def.seats.map((s, i) => {
+    const g = new THREE.Group()
+    g.name = `car-seat-${i}`
+    g.position.set(s.x, s.y, s.z)
+    tilt.add(g)
+    return g
+  })
 
   // --- wheels ------------------------------------------------------------
   const wheels: CarRig['wheels'] = []
@@ -312,7 +291,7 @@ export function buildCarRig(src: THREE.Object3D, def: CarModelDef): {
   })
 
   const rig: CarRig = {
-    root, tilt, door, steer, seat, wheels,
+    root, tilt, doors, steer, seats, wheels,
     gripL: onRim(def.gripL),
     gripR: onRim(def.gripR),
     starter: new THREE.Vector3(def.starter.x, def.starter.y, def.starter.z),
@@ -358,9 +337,9 @@ export async function createCarModel(model: string): Promise<CarRig> {
   return {
     root,
     tilt: child('car-tilt'),
-    door: child('car-door'),
+    doors: s.template.doors.map((_, i) => child(`car-door-${i}`)),
     steer: child('car-steer-spin'),
-    seat: child('car-seat'),
+    seats: s.template.seats.map((_, i) => child(`car-seat-${i}`)),
     wheels,
     gripL: s.template.gripL.clone(),
     gripR: s.template.gripR.clone(),

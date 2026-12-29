@@ -67,7 +67,8 @@ const { CarEntry } = require(path.join(outDir, 'entry.cjs'))
 const { buildCarRig, cloneCarLights } = require(path.join(outDir, 'model.cjs'))
 const { GLTFLoader } = require('three/examples/jsm/loaders/GLTFLoader.js')
 
-const A = CONFIG.car.anchors
+const AM = CONFIG.car.anchors
+const A = { ...AM, seat: AM.seats[0], doorOpen: AM.doors[0]?.open ?? 0, doorHinge: AM.doors[0]?.hinge ?? null }
 let failures = 0
 const check = (name, ok, detail) => {
   if (!ok) failures++
@@ -99,7 +100,7 @@ function mockRig() {
       return { pivot, spin, front: i < 2 }
     })
   return {
-    root, tilt, door, steer, seat, wheels,
+    root, tilt, doors: [door], steer, seats: [seat], wheels,
     gripL: new THREE.Vector3(), gripR: new THREE.Vector3(),
     starter: new THREE.Vector3(A.starter.x, A.starter.y, A.starter.z),
     lights: { brake: [], head: [] },
@@ -206,7 +207,7 @@ console.log('\n3. get-in choreography (real CarEntry + real Character)')
   const seen = []
   let engineAt = null
   entry.onEngineStart = () => { engineAt = t }
-  entry.startEnter({ car, char, scene, ground: flat })
+  entry.startEnter({ car, char, scene, ground: flat, seat: 0 })
 
   let t = 0
   let drivingAt = null
@@ -252,16 +253,16 @@ console.log('\n3. get-in choreography (real CarEntry + real Character)')
   check('engine starts during the key twist', engineAt !== null && engineAt < drivingAt,
     `engine at ${fmt(engineAt, 2)} s, ready at ${fmt(drivingAt, 2)} s`)
   check('whole sequence under 5 s', drivingAt !== null && drivingAt < 5, `${fmt(drivingAt, 2)} s`)
-  check('door is shut when driving starts', Math.abs(car.doorOpen) < 1e-6, `door ${fmt(car.doorOpen)}`)
-  check('driver is parented to the seat', char.group.parent === rig.seat,
-    `parent=${char.group.parent === rig.seat ? 'seat' : 'not seat'}`)
+  check('door is shut when driving starts', Math.abs(car.doorsOpen[0]) < 1e-6, `door ${fmt(car.doorsOpen[0])}`)
+  check('driver is parented to the seat', char.group.parent === rig.seats[0],
+    `parent=${char.group.parent === rig.seats[0] ? 'seat' : 'not seat'}`)
   check('rig is in the seated pose', entry.poseParams.blend > 0.99, `blend ${fmt(entry.poseParams.blend, 2)}`)
   check('head clears the roof while climbing in', peakTop < 1.38, `peak body top y=${fmt(peakTop)} (headliner 1.38)`)
   check('nothing pokes past the dashboard while climbing in', peakZ < 0.62, `peak z=${fmt(peakZ)} (dash 0.6)`)
 
   // Where is the character now, in world space, vs the driver's seat?
   char.group.updateWorldMatrix(true, false)
-  const seatWorld = rig.seat.getWorldPosition(new THREE.Vector3())
+  const seatWorld = rig.seats[0].getWorldPosition(new THREE.Vector3())
   const charWorld = char.group.getWorldPosition(new THREE.Vector3())
   check('sits at the seat anchor', seatWorld.distanceTo(charWorld) < 1e-6,
     `${fmt(seatWorld.distanceTo(charWorld) * 100, 3)} cm off`)
@@ -275,7 +276,7 @@ console.log('\n3. get-in choreography (real CarEntry + real Character)')
   char.group.updateWorldMatrix(true, false)
   const drove = car.z - startZ
   check('driving moves the car', drove > 10, `${fmt(drove, 1)} m in 3 s, ${fmt(car.speed * 3.6, 1)} km/h`)
-  const seatAfter = rig.seat.getWorldPosition(new THREE.Vector3())
+  const seatAfter = rig.seats[0].getWorldPosition(new THREE.Vector3())
   const charAfter = char.group.getWorldPosition(new THREE.Vector3())
   check('driver rides along with the car', seatAfter.distanceTo(charAfter) < 1e-6)
 
@@ -333,18 +334,18 @@ let glbBuilt = null
   // Door: opening must swing the rear edge OUTWARD (+X), not into the cabin.
   const doorRear = () => {
     rig.root.updateMatrixWorld(true)
-    const b = new THREE.Box3().setFromObject(rig.door)
+    const b = new THREE.Box3().setFromObject(rig.doors[0])
     return b
   }
-  rig.door.rotation.y = 0
+  rig.doors[0].rotation.y = 0
   const shut = doorRear()
-  rig.door.rotation.y = CONFIG.car.anchors.doorOpen
+  rig.doors[0].rotation.y = A.doorOpen
   const open = doorRear()
   check('door opens outward', open.max.x > shut.max.x + 0.25,
-    `rear edge x ${fmt(shut.max.x)} → ${fmt(open.max.x)} at ${fmt(Math.abs(CONFIG.car.anchors.doorOpen) * 180 / Math.PI, 0)}°`)
+    `rear edge x ${fmt(shut.max.x)} → ${fmt(open.max.x)} at ${fmt(Math.abs(A.doorOpen) * 180 / Math.PI, 0)}°`)
 
   // Steering: the wheel must spin about its own (tilted) axis, not orbit.
-  rig.door.rotation.y = 0
+  rig.doors[0].rotation.y = 0
   const steerCentre = new THREE.Vector3(CONFIG.car.anchors.steer.x, CONFIG.car.anchors.steer.y, CONFIG.car.anchors.steer.z)
   const wheelBox = () => {
     rig.root.updateMatrixWorld(true)

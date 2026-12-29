@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { CONFIG, type CarModelDef } from '../config'
+import { CONFIG, driverSeatIndex, type CarModelDef } from '../config'
 import type { CharacterRig } from './buildCharacter'
 
 /**
@@ -26,6 +26,8 @@ export interface SeatPoseParams {
   steer: number
   /** Extra forward torso lean (rad) — reaching for the dash. */
   lean: number
+  /** false = passenger: hands rest on the lap instead of the steering rim. */
+  driver?: boolean
 }
 
 /** Root-local hand targets + limb lengths, derived once from config. */
@@ -45,7 +47,8 @@ export interface SeatRig {
 export function makeSeatRig(def?: CarModelDef): SeatRig {
   // The model's own anchors (each car has its own seat, wheel and rim).
   const A = def ?? CONFIG.car.anchors
-  const seat = new THREE.Vector3(A.seat.x, A.seat.y, A.seat.z)
+  const ds = A.seats[driverSeatIndex(A)]
+  const seat = new THREE.Vector3(ds.x, ds.y, ds.z)
   const axis = new THREE.Vector3(...A.steerAxis).normalize()
   const centre = new THREE.Vector3(A.steer.x, A.steer.y, A.steer.z)
   // The wheel plane's two in-plane axes (e1 = car-left, e2 = up the rim).
@@ -182,6 +185,19 @@ export function applySeatPose(rig: CharacterRig, p: SeatPoseParams, s: SeatRig) 
   // Head stays level when the torso leans / tucks (same split the walker uses).
   rig.neck.rotation.x -= (lean + 0.06 + 0.3 * tuck) * 0.3
   rig.head.rotation.x -= (lean + 0.06 + 0.3 * tuck) * 0.45
+
+  // --- passengers: hands rest on the lap (no steering wheel to hold) -----
+  if (p.driver === false) {
+    // The arm is at local −X (rig L) / +X (rig R); a small inward roll and a
+    // deep elbow fold puts each hand on the thigh.
+    mix(rig.armL, 'x', -0.42)
+    mix(rig.armL, 'z', 0.16)
+    mix(rig.foreL, 'x', -1.05)
+    mix(rig.armR, 'x', -0.42)
+    mix(rig.armR, 'z', -0.16)
+    mix(rig.foreR, 'x', -1.05)
+    return
+  }
 
   // --- arms: IK onto the wheel rim / the START button --------------------
   // Targets live in the root's local space; the spine space is where the

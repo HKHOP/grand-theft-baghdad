@@ -1,6 +1,24 @@
 /** All tuning in one place — change feel/perf/network without hunting code. */
 import type { VehicleClass } from './vehicle/vehicleTypes'
 
+/** One door pivot: its GLB node, the hinge (in the model's raw coords) and how far it swings. */
+export interface DoorDef {
+  node: string | null
+  hinge: { x: number; z: number }
+  open: number
+}
+
+/** One seat: where the occupant's rig sits, which door it uses, driver or not. */
+export interface SeatDef {
+  x: number
+  y: number
+  z: number
+  /** Index into `doors`, or null when this seat has no door to open. */
+  door: number | null
+  /** Driver seat: hands on the wheel, and it is the one that drives. */
+  driver?: boolean
+}
+
 /** One car model: how its GLB is normalised, which nodes move, its anchors. */
 export interface CarModelDef {
   glb: string
@@ -11,28 +29,36 @@ export interface CarModelDef {
   /** raw → game frame: normalised = scale · rotY(rotY) · raw + offset */
   norm: { rotY: number; scale: number; x: number; y: number; z: number }
   /** GLB node names of the articulated parts (null when the model has none). */
-  parts: { body: string | null; door: string | null; steer: string | null; wheels: [string, string, string, string] | null }
-  seat: { x: number; y: number; z: number }
-  doorHinge: { x: number; z: number } | null
-  doorOpen: number
+  parts: { body: string | null; steer: string | null; wheels: [string, string, string, string] | null }
+  /** Seats, in order. The one flagged `driver` is the driving seat. */
+  seats: SeatDef[]
+  /** Door pivots (up to four; seats point into this list). */
+  doors: DoorDef[]
   steer: { x: number; y: number; z: number }
   steerAxis: [number, number, number]
   steerRim: number
   gripL: number
   gripR: number
   starter: { x: number; y: number; z: number }
-  /** Where the driver stands to get in (car-local x,z) — defaults to 1.23 m
-   *  out from the seat on the driver's own side. */
-  standSpot?: { x: number; z: number }
   /** GLB material names of the lamp lenses. */
   lamps: { brake: string[]; head: string[] }
 }
 
-/** Where the driver stands to get in, on the car's own driver side. */
+/** Index of the driving seat (the one flagged `driver`, else 0). */
+export function driverSeatIndex(def: CarModelDef): number {
+  const i = def.seats.findIndex((s) => s.driver)
+  return i >= 0 ? i : 0
+}
+
+/** Where someone stands to get into a given seat: just outside its door. */
+export function seatStandSpot(def: CarModelDef, seatIdx: number): { x: number; z: number } {
+  const s = def.seats[seatIdx] ?? def.seats[0]
+  const side = s.x >= 0 ? 1 : -1
+  return { x: s.x + side * 1.23, z: s.z + 0.21 }
+}
+/** Driver's door stand spot. */
 export function standSpotOf(def: CarModelDef): { x: number; z: number } {
-  if (def.standSpot) return def.standSpot
-  const side = def.seat.x >= 0 ? 1 : -1
-  return { x: def.seat.x + side * 1.23, z: def.seat.z + 0.21 }
+  return seatStandSpot(def, driverSeatIndex(def))
 }
 
 // Dodge Charger SRT Hellcat — the reference car, measured off its GLB.
@@ -42,12 +68,17 @@ const CHARGER: CarModelDef = {
   wheels: { wheelBase: 3.04, track: 1.7, radius: 0.373 },
   norm: { rotY: 0, scale: 1, x: 0, y: 0, z: 0 },
   parts: {
-    body: 'body', door: 'door_lf', steer: 'steering',
+    body: 'body', steer: 'steering',
     wheels: ['wheel_lf', 'wheel_rf', 'wheel_lr', 'wheel_rr'],
   },
-  seat: { x: 0.39, y: -0.02, z: -0.03 },
-  doorHinge: { x: 0.85, z: 0.86 },
-  doorOpen: -1.05,
+  seats: [
+    { x: 0.39, y: -0.02, z: -0.03, door: 0, driver: true },
+    { x: -0.39, y: -0.02, z: -0.03, door: null },
+    { x: 0.36, y: -0.02, z: -0.95, door: null },
+    { x: -0.36, y: -0.02, z: -0.95, door: null },
+  ],
+  // The model only ships the driver's door as a movable node.
+  doors: [{ node: 'door_lf', hinge: { x: 0.85, z: 0.86 }, open: -1.05 }],
   steer: { x: 0.386, y: 0.903, z: 0.313 },
   steerAxis: [0.001, -0.388, 0.922],
   steerRim: 0.173,
@@ -70,21 +101,30 @@ const HILUX: CarModelDef = {
   // raw front is −Z: rotate 180° so +Z is forward, and re-centre the length
   norm: { rotY: Math.PI, scale: 1, x: 0, y: 0, z: 0.235 },
   parts: {
-    body: null, door: 'door_rf', steer: 'movsteer_10',
+    body: null, steer: 'movsteer_10',
     wheels: ['wheel_rf003', 'wheel_rf', 'wheel_rf002', 'wheel_rf001'],
   },
-  // driver is on the right (game −X): seat + wheel + dash button in its frame
-  // (the values below include the norm offset, i.e. they are car-space)
-  seat: { x: -0.375, y: 0.28, z: 0.20 },
-  doorHinge: { x: 1.038, z: -0.958 },
-  doorOpen: 1.05,
+  // Doors in raw coords (hinge = front-outer corner; the sign of `open`
+  // follows which side of the car the door is on).
+  doors: [
+    { node: 'door_rf', hinge: { x: 1.038, z: -0.958 }, open: 1.05 },   // driver (game −X)
+    { node: 'door_lf', hinge: { x: -1.039, z: -0.956 }, open: -1.05 }, // front passenger (game +X)
+    { node: 'door_rr', hinge: { x: 0.898, z: 0.105 }, open: 1.05 },    // rear driver side
+    { node: 'door_lr', hinge: { x: -0.898, z: 0.105 }, open: -1.05 },  // rear passenger side
+  ],
+  // Seats are in car space (after the norm turn + offset).
+  seats: [
+    { x: -0.375, y: 0.28, z: 0.20, door: 0, driver: true },
+    { x: 0.375, y: 0.28, z: 0.20, door: 1 },
+    { x: -0.36, y: 0.30, z: -0.55, door: 2 },
+    { x: 0.36, y: 0.30, z: -0.55, door: 3 },
+  ],
   steer: { x: -0.375, y: 1.203, z: 0.786 },
   steerAxis: [0, -0.388, 0.922],
   steerRim: 0.19,
   gripL: 24,
   gripR: 156,
   starter: { x: -0.165, y: 1.113, z: 0.926 },
-  standSpot: { x: -1.6, z: 0.4 },
   lamps: {
     brake: ['left_rear_light', 'right_rear_light'],
     head: ['right_front_light', 'hilux_headlight.0'],
@@ -98,12 +138,16 @@ const GR_SUPRA: CarModelDef = {
   type: 'sports',
   norm: { rotY: 0, scale: 1, x: 0, y: 0, z: -0.17 },
   parts: {
-    body: null, door: null, steer: null,
+    body: null, steer: null,
     wheels: ['WheelFtL', 'WheelFtR', 'WheelBkL', 'WheelBkR'],
   },
-  seat: { x: 0.37, y: 0.02, z: -0.15 },
-  doorHinge: null,
-  doorOpen: -1.05,
+  seats: [
+    { x: 0.37, y: 0.02, z: -0.15, door: null, driver: true },
+    { x: -0.37, y: 0.02, z: -0.15, door: null },
+    { x: 0.32, y: 0.05, z: -0.70, door: null },
+    { x: -0.32, y: 0.05, z: -0.70, door: null },
+  ],
+  doors: [],
   steer: { x: 0.37, y: 0.9, z: 0.3 },
   steerAxis: [0, -0.388, 0.922],
   steerRim: 0.16,
@@ -125,12 +169,16 @@ const SUPRA_MK4: CarModelDef = {
   type: 'sports',
   norm: { rotY: 0, scale: 1, x: 0, y: 0, z: 0.019 },
   parts: {
-    body: null, door: null, steer: null,
+    body: null, steer: null,
     wheels: ['Object_21', 'Object_19', 'Object_18', 'Object_20'],
   },
-  seat: { x: 0.34, y: -0.09, z: -0.15 },
-  doorHinge: null,
-  doorOpen: -1.05,
+  seats: [
+    { x: 0.34, y: -0.09, z: -0.15, door: null, driver: true },
+    { x: -0.34, y: -0.09, z: -0.15, door: null },
+    { x: 0.28, y: -0.05, z: -0.70, door: null },
+    { x: -0.28, y: -0.05, z: -0.70, door: null },
+  ],
+  doors: [],
   steer: { x: 0.34, y: 0.62, z: 0.25 },
   steerAxis: [0, -0.388, 0.922],
   steerRim: 0.16,
