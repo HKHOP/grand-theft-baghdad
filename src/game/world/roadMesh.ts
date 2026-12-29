@@ -76,8 +76,6 @@ const OVERPASS_CLEARANCE = 5.2
  */
 interface ChainInfo {
   deckY: number
-  /** Minimum clearance the deck keeps over the ground mid-span (m). */
-  minClear: number
   totalLen: number
   ramp: number
   /** Distance along the chain to this way's chain-start point. */
@@ -220,11 +218,6 @@ function buildChain(net: RoadNetwork, terrain: Terrain, ri0: number): Map<number
   // road below for no reason (measured: hundreds of ways <1 m clearance).
   const spansWater = low < CONFIG.world.seaLevel + 0.25
   const deckY = bank + (spansWater ? 0.7 : OVERPASS_CLEARANCE)
-  // Clearance floor for the profile: over land the deck never comes within
-  // OVERPASS_CLEARANCE of the ground mid-span, even where terrain rises
-  // through the level deck line (long viaducts following contours were
-  // measured at 0.00 m clearance — buried decks with ground-level walls).
-  const minClear = spansWater ? 0.9 : OVERPASS_CLEARANCE
 
   let totalLen = 0
   const lens = chain.map((m) => { const l = wayLength(net, m.ri); totalLen += l; return l })
@@ -232,7 +225,7 @@ function buildChain(net: RoadNetwork, terrain: Terrain, ri0: number): Map<number
   const out = new Map<number, ChainInfo>()
   let acc = 0
   for (let i = 0; i < chain.length; i++) {
-    out.set(chain[i].ri, { deckY, minClear, totalLen, ramp, startDist: acc, reverse: chain[i].reverse, wayLen: lens[i] })
+    out.set(chain[i].ri, { deckY, totalLen, ramp, startDist: acc, reverse: chain[i].reverse, wayLen: lens[i] })
     acc += lens[i]
   }
   return out
@@ -241,7 +234,7 @@ function buildChain(net: RoadNetwork, terrain: Terrain, ri0: number): Map<number
 function chainInfo(net: RoadNetwork, terrain: Terrain, ri: number): ChainInfo {
   // Defensive: only bridge ways belong to chains. (Callers filter, but a
   // stray non-bridge query must not poison the cache for real members.)
-  if (!net.roads[ri]?.bridge) return { deckY: 0, minClear: 0, totalLen: 0, ramp: 1, startDist: 0, reverse: false, wayLen: 0 }
+  if (!net.roads[ri]?.bridge) return { deckY: 0, totalLen: 0, ramp: 1, startDist: 0, reverse: false, wayLen: 0 }
   let byTerrain = chainCache.get(net)
   if (!byTerrain) { byTerrain = new WeakMap(); chainCache.set(net, byTerrain) }
   let byRoad = byTerrain.get(terrain)
@@ -292,8 +285,16 @@ export function bridgeHeightAt(net: RoadNetwork, terrain: Terrain, ri: number, x
   const levelH = Math.max(ground, ground + (info.deckY - ground) * ease)
   // Clearance floor: the level deck wins over valleys (stays high), but
   // where terrain rises through the level line the deck follows the
-  // ground at minClear instead of burying into it.
-  const h = Math.max(levelH, ground + info.minClear * ease)
+  // ground at the local clearance target instead of burying into it.
+  // The target is per-point, not per-chain: a river chain's land
+  // approaches/flyovers must still clear ground roads by the full
+  // OVERPASS_CLEARANCE (the Sinak chain's east flyovers sat ~1 m over
+  // the streets below under a chain-wide 0.9 m water floor). Blend
+  // 0.9 → 5.2 across the shoreline ground band so the profile is
+  // continuous where the span meets the water.
+  const landBlend = smoothstep(CONFIG.world.seaLevel + 0.25, CONFIG.world.seaLevel + 1.75, ground)
+  const minClearLocal = 0.9 + (OVERPASS_CLEARANCE - 0.9) * landBlend
+  const h = Math.max(levelH, ground + minClearLocal * ease)
   // Abutment ends can land in the analytic channel (the carved Tigris is
   // offset from the real river in places, so a real bank-side abutment may
   // sit in modelled water). Never let deck hide below the surface: blend
