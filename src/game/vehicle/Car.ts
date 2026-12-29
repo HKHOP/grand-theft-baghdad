@@ -46,10 +46,14 @@ export class Car {
   /** Box the world uses to keep pedestrians out of the car (see footBox()). */
   private footBoxes: BoxCollider[]
 
+  /** Identity set of this car's own foot boxes (skipped by collision). */
+  private selfBoxes: Set<BoxCollider>
+
   constructor(public rig: CarRig) {
     this.footBoxes = C.footprint.map(() => ({
       minX: 0, maxX: 0, minZ: 0, maxZ: 0, height: 1.45, kind: 'prop',
     }))
+    this.selfBoxes = new Set(this.footBoxes)
   }
 
   get forwardX() { return Math.sin(this.yaw) }
@@ -190,6 +194,11 @@ export class Car {
         const cx = this.x + s * off
         const cz = this.z + c * off
         for (const b of colliders) {
+          // Never collide with OWN footprint boxes: they are injected into the
+          // shared collider list to block pedestrians and they sit exactly on
+          // this car, so resolving against them shoves it out of one box and
+          // into the next — the car jittered between two spots every frame.
+          if (this.selfBoxes.has(b)) continue
           const base = b.base ?? 0
           if (this.y + 1.4 < base || this.y > b.height) continue
           const qx = clamp(cx, b.minX, b.maxX)

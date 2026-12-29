@@ -241,6 +241,25 @@ console.log('\n2. car physics (1/60 s fixed steps, flat ground)')
   for (let i = 0; i < 60 * 5; i++) rc.step(DT, { throttle: -1, steer: 0, handbrake: false }, [], flat)
   check('reverses', rc.speed < -2 && rc.z < -1, `speed ${fmt(rc.speed, 1)} m/s, z ${fmt(rc.z, 1)}`)
 
+  // Parked, with its OWN pedestrian-blocking boxes in the shared collider
+  // list (that is exactly how Cars.step() runs it in game). It must not
+  // move a millimetre: resolving against its own footprint box shoved it
+  // out of one box and into the next, every frame — a two-position flicker.
+  const pc = mk()
+  pc.placeAt(0, 0, 0, flat)
+  const shared = []
+  let drift = 0, yDrift = 0
+  for (let i = 0; i < 60 * 3; i++) {
+    pc.step(DT, { throttle: 0, steer: 0, handbrake: true }, shared, flat)
+    // mimic Cars.attachFootBoxes(): same box objects live in the colliders list
+    const boxes = pc.updateFootBoxes()
+    if (shared.length < boxes.length || shared[shared.length - boxes.length] !== boxes[0]) shared.push(...boxes)
+    drift = Math.max(drift, Math.hypot(pc.x, pc.z))
+    yDrift = Math.max(yDrift, Math.abs(pc.y))
+  }
+  check('parked car ignores its own foot boxes (no self-jitter)', drift < 1e-9 && yDrift < 1e-9,
+    `drift ${fmt(drift * 1000, 4)} mm over 3 s with ${shared.length} shared colliders`)
+
   // Collision: a building box dead ahead must stop it
   const cc = mk()
   cc.placeAt(0, 0, 0, flat)
