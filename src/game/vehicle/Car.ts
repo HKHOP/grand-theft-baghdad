@@ -34,6 +34,13 @@ export class Car {
   /** Front-wheel angle in rad (+ = wheels point left). */
   steerAngle = 0
   engineOn = false
+  /**
+   * Headlight level 0…1. Off for now — a day/night cycle will drive this
+   * (see CONFIG.car.lights.headGlow). Everything else is already wired.
+   */
+  headlights = 0
+  /** Smoothed brake-lamp level 0…1 (the pedal is a switch, the lamp is not). */
+  private brakeLevel = 0
   /** Door opening 0 (shut) … 1 (fully open) — driven by the entry script. */
   doorOpen = 0
   /** Accumulated wheel roll angle (rad) for the tyre meshes. */
@@ -87,6 +94,12 @@ export class Car {
     const canDrive = this.engineOn
     const throttle = canDrive ? clamp(input.throttle, -1, 1) : 0
     const steerIn = clamp(input.steer, -1, 1)
+
+    // --- lamps -----------------------------------------------------------
+    // Tail lamps come on with the engine; the brake lamps come on whenever
+    // the pedal (or the handbrake) opposes the direction the car is moving.
+    const braking = canDrive && (input.handbrake || throttle * this.speed < -0.05)
+    this.brakeLevel += ((braking ? 1 : 0) - this.brakeLevel) * (1 - Math.exp(-30 * dt))
 
     // --- longitudinal ----------------------------------------------------
     if (throttle > 0) {
@@ -164,9 +177,25 @@ export class Car {
     this.syncRig()
   }
 
+  /** Directly set the lamp levels (adopting a host snapshot on a client). */
+  setLampLevels(brake: number, head: number) {
+    this.brakeLevel = clamp(brake, 0, 1)
+    this.headlights = clamp(head, 0, 1)
+  }
+  /** Brake-lamp level 0…1, for the network snapshot. */
+  get brakeLamps() { return this.brakeLevel }
+
   /** Move every rigid part to the current pose (cheap; called every step). */
   syncRig() {
     const r = this.rig
+    // Lamps: bright red on the brake pedal, a dim tail glow while running,
+    // warm white headlights (0 until the day/night cycle turns them on).
+    const L = C.lights
+    const on = this.engineOn ? 1 : 0
+    const tail = on * (L.tailGlow + (L.brakeGlow - L.tailGlow) * this.brakeLevel)
+    for (const m of r.lights.brake) m.emissiveIntensity = tail
+    const head = this.headlights * L.headGlow
+    for (const m of r.lights.head) m.emissiveIntensity = head
     r.root.position.set(this.x, this.y, this.z)
     r.root.rotation.set(0, this.yaw, 0)
     r.tilt.rotation.set(-this.pitch - this.leanPitch, 0, this.roll + this.leanRoll)

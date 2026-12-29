@@ -22,6 +22,14 @@ import carUrl from '../assets/car/charger.glb?url'
  *    │   └ seatAnchor            the driver's rig root is parented HERE
  *    └ wheelFL/FR/LR/RR          steer (front only) → spin → tyre mesh
  */
+/** The lamp materials of one car (private copies — see collectLights). */
+export interface CarLights {
+  /** Rear cluster: tail lamps + brake lights (red). */
+  brake: THREE.MeshStandardMaterial[]
+  /** Headlights (warm white) — off until a day/night cycle turns them on. */
+  head: THREE.MeshStandardMaterial[]
+}
+
 export interface CarRig {
   root: THREE.Group
   tilt: THREE.Group
@@ -34,7 +42,54 @@ export interface CarRig {
   gripR: THREE.Vector3
   /** The dash start button, car-local. */
   starter: THREE.Vector3
+  /** Lamp materials whose emissive the sim drives (see Car.syncRig). */
+  lights: CarLights
   dispose: () => void
+}
+
+const BRAKE_EMISSIVE = new THREE.Color(1, 0.055, 0.02)
+const HEAD_EMISSIVE = new THREE.Color(1, 0.93, 0.79)
+
+/**
+ * Find the lamp meshes in a car and collect their materials. With
+ * `privateCopies` the materials are cloned first — the GLB's lamp
+ * materials are shared by every clone of the rig, so without this one
+ * car's brake lights would light up every other car too.
+ */
+function collectLights(root: THREE.Object3D, privateCopies: boolean): CarLights {
+  const brakeNames = new Set(CONFIG.car.lights.brake)
+  const headNames = new Set(CONFIG.car.lights.head)
+  const copies = new Map<THREE.Material, THREE.MeshStandardMaterial>()
+  const lights: CarLights = { brake: [], head: [] }
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh
+    if (!mesh.isMesh) return
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+    mats.forEach((m, i) => {
+      const name = m.name
+      const group = brakeNames.has(name) ? 'brake' : headNames.has(name) ? 'head' : null
+      if (!group) return
+      let mat = m as THREE.MeshStandardMaterial
+      if (privateCopies) {
+        let c = copies.get(m)
+        if (!c) { c = mat.clone(); copies.set(m, c) }
+        mat = c
+        if (Array.isArray(mesh.material)) mesh.material[i] = mat
+        else mesh.material = mat
+      }
+      if (!lights[group].includes(mat)) {
+        mat.emissive = (group === 'brake' ? BRAKE_EMISSIVE : HEAD_EMISSIVE).clone()
+        mat.emissiveIntensity = 0 // the sim turns them on
+        lights[group].push(mat)
+      }
+    })
+  })
+  return lights
+}
+
+/** Private lamp materials for a cloned car root (see collectLights). */
+export function cloneCarLights(root: THREE.Object3D): CarLights {
+  return collectLights(root, true)
 }
 
 /** Geometry + materials that every clone shares (kept for dispose()). */
@@ -170,6 +225,7 @@ export function buildCarRig(src: THREE.Object3D): {
       gripL: onRim(A.gripL),
       gripR: onRim(A.gripR),
       starter: new THREE.Vector3(A.starter.x, A.starter.y, A.starter.z),
+      lights: collectLights(root, false),
       dispose() {},
     }
     return {
@@ -218,6 +274,8 @@ export async function createCarModel(): Promise<CarRig> {
     gripL: s.template.gripL.clone(),
     gripR: s.template.gripR.clone(),
     starter: s.template.starter.clone(),
+    // This car's own lamp materials, so its brake lights are its own.
+    lights: cloneCarLights(root),
     dispose() {},
   }
 }

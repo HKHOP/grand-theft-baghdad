@@ -167,6 +167,17 @@ export const CONFIG = {
     // Half-extents of the collision footprint (3 circles along the spine).
     bodyRadius: 0.95,
     footprint: [-1.55, 0, 1.55],
+    // --- lamps ------------------------------------------------------------
+    // GLB material names that make up each lamp. The model ships them with
+    // NO emissive at all (they are plain red/clear textures), so the glow is
+    // created in CarModel + driven by the sim here.
+    lights: {
+      brake: ['tailred', 'tailred.003', 'light1', 'red_80_percent_alpha'],
+      head: ['Headlight_Reflector', 'light'],
+      tailGlow: 0.55, // tail lamps lit while the engine runs
+      brakeGlow: 3.4, // foot on the brake — full red
+      headGlow: 4.5, // headlights (OFF for now: a day/night cycle drives this)
+    },
     // Camera while driving (chase framing).
     camDistance: 7.2,
     camPitch: 0.24,

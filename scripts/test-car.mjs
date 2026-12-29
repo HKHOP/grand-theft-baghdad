@@ -64,7 +64,7 @@ const { applySeatPose, makeSeatRig } = require(path.join(outDir, 'seat.cjs'))
 const { Character } = require(path.join(outDir, 'char.cjs'))
 const { Car } = require(path.join(outDir, 'car.cjs'))
 const { CarEntry } = require(path.join(outDir, 'entry.cjs'))
-const { buildCarRig } = require(path.join(outDir, 'model.cjs'))
+const { buildCarRig, cloneCarLights } = require(path.join(outDir, 'model.cjs'))
 const { GLTFLoader } = require('three/examples/jsm/loaders/GLTFLoader.js')
 
 const A = CONFIG.car.anchors
@@ -102,6 +102,7 @@ function mockRig() {
     root, tilt, door, steer, seat, wheels,
     gripL: new THREE.Vector3(), gripR: new THREE.Vector3(),
     starter: new THREE.Vector3(A.starter.x, A.starter.y, A.starter.z),
+    lights: { brake: [], head: [] },
     dispose() {},
   }
 }
@@ -392,6 +393,7 @@ console.log('\n3. get-in choreography (real CarEntry + real Character)')
 // 4. THE GLB RIG ITSELF (parsed for real, pivots checked)
 // =========================================================================
 console.log('\n4. charger.glb rig (real GLB, real pivots)')
+let glbBuilt = null
 {
   globalThis.self = globalThis
   globalThis.createImageBitmap = async () => ({ width: 1, height: 1, close() {} })
@@ -399,6 +401,7 @@ console.log('\n4. charger.glb rig (real GLB, real pivots)')
   const ab = file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength)
   const gltf = await new Promise((res, rej) => new GLTFLoader().parse(ab, '', res, rej))
   const built = buildCarRig(gltf.scene)
+  glbBuilt = built
   const rig = built.rig
   rig.root.updateMatrixWorld(true)
 
@@ -457,6 +460,72 @@ console.log('\n4. charger.glb rig (real GLB, real pivots)')
     `L ${fmt(gl)} m, R ${fmt(gr)} m vs rim ${CONFIG.car.anchors.steerRim}`)
   check('grips are above the hub (10-and-2)', rig.gripL.y > CONFIG.car.anchors.steer.y + 0.03 && rig.gripR.y > CONFIG.car.anchors.steer.y + 0.03,
     `y ${fmt(rig.gripL.y)} / ${fmt(rig.gripR.y)} vs hub ${CONFIG.car.anchors.steer.y}`)
+}
+
+// =========================================================================
+// 5. LAMPS (real GLB lamp materials, driven by the sim)
+// =========================================================================
+console.log('\n5. lamps (brake lights live, headlights wired but off)')
+{
+  const DT = 1 / 60
+  const flat = () => 0
+  const rig = glbBuilt.rig
+  const car = new Car(rig)
+  car.placeAt(0, 0, 0, flat)
+  const brakeM = rig.lights.brake
+  const headM = rig.lights.head
+  const glow = (ms) => ms.map((m) => m.emissiveIntensity)
+  const maxGlow = (ms) => Math.max(0, ...glow(ms))
+  console.log(`       brake lamp materials: ${brakeM.length} (${brakeM.map((m) => m.name).join(', ')})`)
+  console.log(`       head lamp materials:  ${headM.length} (${headM.map((m) => m.name).join(', ')})`)
+  check('lamp materials found in the GLB', brakeM.length >= 2 && headM.length >= 1)
+  check('lamp emissive is red at the back, warm white up front',
+    brakeM.every((m) => m.emissive.r > 0.8 && m.emissive.g < 0.2) && headM.every((m) => m.emissive.r > 0.8 && m.emissive.g > 0.8),
+    `brake rgb ${brakeM[0].emissive.toArray().map((v) => fmt(v, 2)).join(',')} · head rgb ${headM[0].emissive.toArray().map((v) => fmt(v, 2)).join(',')}`)
+
+  // Engine off → everything dark.
+  car.syncRig()
+  check('lamps are dark with the engine off', maxGlow(brakeM) < 1e-6 && maxGlow(headM) < 1e-6)
+
+  // Engine on, coasting → tail lamps on.
+  car.engineOn = true
+  for (let i = 0; i < 30; i++) car.step(DT, { throttle: 0, steer: 0, handbrake: false }, [], flat)
+  const tail = maxGlow(brakeM)
+  check('tail lamps glow as soon as the engine runs', tail > 0.2 && tail < CONFIG.car.lights.brakeGlow * 0.8, `emissive ${fmt(tail, 2)}`)
+
+  // Accelerate, then stamp on the brake → full red.
+  for (let i = 0; i < 120; i++) car.step(DT, { throttle: 1, steer: 0, handbrake: false }, [], flat)
+  const beforeBrake = maxGlow(brakeM)
+  for (let i = 0; i < 12; i++) car.step(DT, { throttle: -1, steer: 0, handbrake: false }, [], flat)
+  const braking = maxGlow(brakeM)
+  check('brake lights come on under the pedal', braking > beforeBrake * 2.5 && Math.abs(braking - CONFIG.car.lights.brakeGlow) < 0.4,
+    `${fmt(beforeBrake, 2)} → ${fmt(braking, 2)} (target ${CONFIG.car.lights.brakeGlow})`)
+
+  // Off the pedal again → back to tail glow.
+  for (let i = 0; i < 20; i++) car.step(DT, { throttle: 0, steer: 0, handbrake: false }, [], flat)
+  const released = maxGlow(brakeM)
+  check('brake lights release', Math.abs(released - CONFIG.car.lights.tailGlow) < 0.1, `emissive ${fmt(released, 2)}`)
+
+  // Handbrake also lights them (that is the parked/stopped signal).
+  for (let i = 0; i < 12; i++) car.step(DT, { throttle: 0, steer: 0, handbrake: true }, [], flat)
+  check('handbrake lights the brakes too', maxGlow(brakeM) > CONFIG.car.lights.tailGlow * 2, `emissive ${fmt(maxGlow(brakeM), 2)}`)
+
+  // Headlights: wired, but off until a day/night cycle turns them on.
+  check('headlights are OFF by default (daytime)', maxGlow(headM) < 1e-6 && car.headlights === 0)
+  car.headlights = 1
+  car.syncRig()
+  check('headlights switch on when the cycle asks', Math.abs(maxGlow(headM) - CONFIG.car.lights.headGlow) < 1e-6,
+    `emissive ${fmt(maxGlow(headM), 2)} at headlights=1`)
+  car.headlights = 0
+  car.syncRig()
+
+  // Per-car materials: a cloned car must get its OWN lamp materials, or
+  // one car's brake lights would light up every other car's too.
+  const root2 = rig.root.clone(true)
+  const lights2 = cloneCarLights(root2)
+  check('a cloned car gets its own lamp materials',
+    lights2.brake.length === brakeM.length && lights2.brake.every((m, i) => m !== brakeM[i]),
+    `${lights2.brake.length} private copies`)
 }
 
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECK(S) FAILED'}`)
