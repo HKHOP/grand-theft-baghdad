@@ -266,6 +266,7 @@ export const CONFIG = {
     impactRoll: 1.6, // rad/s of roll per m/s lost in a SIDEWAYS hit
     impactSide: 0.35, // ...and the hit must be at least this sideways (0–1)
     roofHeight: 1.49, // m the roof sits above the origin when it is inverted
+    suspTravel: 0.14, // m a wheel may move up/down on its own (suspension)
     // Getting it back: a shove only works if it rolls over the balance
     // point, so it usually takes a few goes.
     flipBackChance: 0.45, // chance one shove puts it back on its wheels

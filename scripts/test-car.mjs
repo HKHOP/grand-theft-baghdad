@@ -512,6 +512,30 @@ console.log('\n2d. rollover')
   const failed = stuck.tryRightUp()
   Math.random = rnd
   for (let i = 0; i < 120; i++) stuck.step(DT, { throttle: 0, steer: 0, handbrake: false }, [], flat)
+  // A flipped car must REST on whatever it is sitting on — including a
+  // bridge deck 8 m up. The roll-lift used to be read as "airborne", so the
+  // car fell, re-lifted and looped forever.
+  const deckCar = mk()
+  const deckGround = (x, z, refY = Infinity) => (refY >= 8 - 0.6 ? 8 : 0)
+  deckCar.placeAt(0, 0, 0, (x, z) => deckGround(x, z, 8))
+  deckCar.engineOn = true
+  deckCar.speed = 26
+  const deckWall = { minX: 0.55, maxX: 4, minZ: 12, maxZ: 16, height: 9.4, base: 7 }
+  for (let i = 0; i < 60 * 3 && !deckCar.flipped; i++) {
+    deckCar.step(DT, { throttle: 1, steer: 0, handbrake: false }, [deckWall], (x, z) => deckGround(x, z, deckCar.y))
+  }
+  let minY = 1e9, maxY = -1e9, flips = 0
+  let wasAir = false
+  for (let i = 0; i < 60 * 4; i++) {
+    deckCar.step(DT, { throttle: 0, steer: 0, handbrake: false }, [], (x, z) => deckGround(x, z, deckCar.y))
+    minY = Math.min(minY, deckCar.y); maxY = Math.max(maxY, deckCar.y)
+    if (deckCar.airborne && !wasAir) flips++
+    wasAir = deckCar.airborne
+  }
+  check('a flipped car rests on a bridge deck (no fall/teleport loop)',
+    deckCar.flipped && maxY - minY < 0.05 && flips === 0,
+    `y ${fmt(minY, 2)}..${fmt(maxY, 2)} m over 4 s, ${flips} take-offs`)
+
   check('a failed shove leaves it on its roof', !failed && stuck.flipped,
     `roll ${fmt((Math.abs(stuck.roll) * 180) / Math.PI, 0)}°`)
 }

@@ -90,6 +90,9 @@ export class Car {
   }
   /** Ground height under the car this step (set in step(); read by collisions). */
   private surfaceY = 0
+  /** Per-wheel ground height + the body's ride height: drives the suspension. */
+  private wheelH = [0, 0, 0, 0]
+  private wheelRef = 0
   /** Box the world uses to keep pedestrians out of the car (see footBox()). */
   private footBoxes: BoxCollider[]
 
@@ -249,6 +252,8 @@ export class Car {
     const sample = (lx: number, lz: number) => ground(this.x + lx * c + lz * s, this.z - lx * s + lz * c, this.y)
     const hFL = sample(track / 2, wb / 2), hFR = sample(-track / 2, wb / 2)
     const hRL = sample(track / 2, -wb / 2), hRR = sample(-track / 2, -wb / 2)
+    this.wheelH[0] = hFL; this.wheelH[1] = hFR; this.wheelH[2] = hRL; this.wheelH[3] = hRR
+    this.wheelRef = (hFL + hFR + hRL + hRR) / 4
     // Support height. Normally the four wheels average out (a slope, a
     // ramp). But when ONE wheel is over an edge — the lip of a bridge deck,
     // a kerb, a cliff — averaging drags the whole car down to meet it and
@@ -260,7 +265,12 @@ export class Car {
     const targetPitch = clamp(Math.atan2((hFL + hFR) / 2 - (hRL + hRR) / 2, wb), -0.45, 0.45)
     const targetRoll = clamp(Math.atan2((hFL + hRL) / 2 - (hFR + hRR) / 2, track), -0.45, 0.45)
     const k = 1 - Math.exp(-14 * dt)
-    if (!this.airborne && this.y - surfaceY > C.stepDown) {
+    // Rolled onto its side or its roof the body pivots up onto the panel: the
+    // car's origin (the wheel-contact plane) sits this much higher. It is a
+    // PROP — it must not be read as the car being up in the air.
+    const lift = Math.abs(Math.sin(this.roll)) * this.halfW
+      + Math.max(0, -Math.cos(this.roll)) * this.bodyH
+    if (!this.airborne && this.y - lift - surfaceY > C.stepDown) {
       // The ground dropped away further than the suspension can follow (the
       // lip of a ramp, the end of a bridge): stay where we are and fly. The
       // height must NOT be snapped down to the new surface first — that
@@ -271,15 +281,9 @@ export class Car {
       // On the road. The height follows the surface, and the RATE it was
       // climbing becomes the car's vertical speed — that is the ramp's
       // launch speed, kept for the moment the ground drops away.
-      this.vy = dt > 0 ? clamp((surfaceY - this.y) / dt, -25, 25) : 0
-      // Rolled onto its side or its roof the body pivots up onto the panel:
-      // the car's origin (the wheel-contact plane) sits this much higher.
-      // Rolled over, the body pivots on its own corner, not on its centre:
-      // the lowest corner of the rotated box is |sin|·halfWidth + max(0,−cos)·height
-      // below the origin. Lift by exactly that so it rests ON the ground
-      // instead of sinking through it.
-      const lift = Math.abs(Math.sin(this.roll)) * this.halfW
-        + Math.max(0, -Math.cos(this.roll)) * this.bodyH
+      // Vertical speed of the SURFACE under us, not of the roll-lift: the lift
+      // rising as it tips over is not the car climbing.
+      this.vy = dt > 0 ? clamp((surfaceY - (this.y - lift)) / dt, -25, 25) : 0
       this.y = surfaceY + lift
       // Leave the ground when what is a step ahead is BELOW the arc the car
       // would fly on its own (crest of a bridge ramp, a kerb, a cliff):
@@ -290,8 +294,8 @@ export class Car {
       const tAhead = look / Math.max(absSpeed, 1)
       const ax = this.x + Math.sin(this.travelYaw) * look
       const az = this.z + Math.cos(this.travelYaw) * look
-      const ahead = ground(ax, az, this.y)
-      const arc = this.y + this.vy * tAhead + 0.5 * C.gravity * tAhead * tAhead
+      const ahead = ground(ax, az, this.y - lift)
+      const arc = this.y - lift + this.vy * tAhead + 0.5 * C.gravity * tAhead * tAhead
       if (ahead < arc - C.airGap) this.airborne = true
     } else {
       // Airborne: plain ballistics. No grip, no steering bite — just the
@@ -300,9 +304,9 @@ export class Car {
       this.y += this.vy * dt
       // Only land on the way DOWN: just after take-off the road is still
       // under the wheels, and landing on it there cancelled the jump.
-      if (this.vy <= 0 && this.y <= surfaceY) {
+      if (this.vy <= 0 && this.y <= surfaceY + lift) {
         this.landSquash = Math.min(1, -this.vy / 14) // suspension takes the hit
-        this.y = surfaceY
+        this.y = surfaceY + lift
         this.vy = 0
         this.airborne = false
       }
@@ -399,9 +403,16 @@ export class Car {
     r.tilt.position.y = -this.landSquash * 0.14
     r.door.rotation.y = C.anchors.doorOpen * this.doorOpen
     r.steer.rotation.z = this.steerAngle * 2.4 // wheel turns faster than the road wheels
-    for (const w of r.wheels) {
+    // Suspension: every wheel rides at ITS OWN ground height, so the body
+    // sits on real springs instead of the tyres floating or sinking through
+    // a slope. (The pivots live inside the normalised frame, hence the scale.)
+    const sc = r.def?.norm?.scale || 1
+    for (let i = 0; i < r.wheels.length && i < 4; i++) {
+      const w = r.wheels[i]
       w.pivot.rotation.y = w.front ? this.steerAngle : 0
       w.spin.rotation.x = this.wheelSpin
+      const travel = clamp((this.wheelH[i] - this.wheelRef) / sc, -C.suspTravel, C.suspTravel)
+      w.pivot.position.y = w.rest + travel
     }
   }
 

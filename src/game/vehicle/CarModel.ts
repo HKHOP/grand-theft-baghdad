@@ -41,7 +41,7 @@ export interface CarRig {
   steer: THREE.Group
   /** Driver anchor: the character's rig root is parented here. */
   seat: THREE.Group
-  wheels: Array<{ pivot: THREE.Group; spin: THREE.Group; front: boolean }>
+  wheels: Array<{ pivot: THREE.Group; spin: THREE.Group; front: boolean; rest: number }>
   gripL: THREE.Vector3
   gripR: THREE.Vector3
   starter: THREE.Vector3
@@ -197,7 +197,7 @@ export function buildCarRig(src: THREE.Object3D, def: CarModelDef): {
       mesh.position.sub(c)
       spin.add(mesh)
       wnorm.add(pivot)
-      wheels.push({ pivot, spin, front: i < 2 })
+      wheels.push({ pivot, spin, front: i < 2, rest: c.y })
     })
   }
 
@@ -269,10 +269,11 @@ export async function createCarModel(model: string): Promise<CarRig> {
   const s = await loadShared(model)
   const root = s.template.root.clone(true)
   const child = (name: string) => root.getObjectByName(name) as THREE.Group
-  const wheels = s.template.wheels.map((_, i) => ({
+  const wheels = s.template.wheels.map((w, i) => ({
     pivot: child(`car-wheel-${i}`),
     spin: child(`car-wheel-${i}-spin`),
     front: i < 2,
+    rest: w.rest,
   }))
   return {
     root,
