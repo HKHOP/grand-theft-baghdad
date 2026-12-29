@@ -96,7 +96,14 @@ export class Car {
   /** Identity set of this car's own foot boxes (skipped by collision). */
   private selfBoxes: Set<BoxCollider>
 
+  /** Half width / height of the shell — how far a rolled body hangs down. */
+  private halfW = 1.03
+  private bodyH = 1.49
+
   constructor(public rig: CarRig) {
+    const bb = new THREE.Box3().setFromObject(rig.root)
+    const sz = bb.getSize(new THREE.Vector3())
+    if (Number.isFinite(sz.x) && sz.x > 0.5) { this.halfW = sz.x / 2; this.bodyH = sz.y }
     this.footBoxes = C.footprint.map(() => ({
       minX: 0, maxX: 0, minZ: 0, maxZ: 0, height: 1.45, kind: 'prop',
     }))
@@ -267,7 +274,13 @@ export class Car {
       this.vy = dt > 0 ? clamp((surfaceY - this.y) / dt, -25, 25) : 0
       // Rolled onto its side or its roof the body pivots up onto the panel:
       // the car's origin (the wheel-contact plane) sits this much higher.
-      this.y = surfaceY + ((1 - Math.cos(this.roll)) / 2) * C.roofHeight
+      // Rolled over, the body pivots on its own corner, not on its centre:
+      // the lowest corner of the rotated box is |sin|·halfWidth + max(0,−cos)·height
+      // below the origin. Lift by exactly that so it rests ON the ground
+      // instead of sinking through it.
+      const lift = Math.abs(Math.sin(this.roll)) * this.halfW
+        + Math.max(0, -Math.cos(this.roll)) * this.bodyH
+      this.y = surfaceY + lift
       // Leave the ground when what is a step ahead is BELOW the arc the car
       // would fly on its own (crest of a bridge ramp, a kerb, a cliff):
       // gravity alone can no longer hold it on the surface.
