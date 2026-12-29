@@ -787,9 +787,15 @@ export class CarPhysics {
         this.vx += (jt * tx) / this.H.mass
         this.vz += (jt * tz) / this.H.mass
         // A sideways knock rolls the body (and can tip it at speed).
+        // A sideways knock rolls the body — only a real side hit, and rate
+        // limited: scraping a bridge parapet at 60 km/h must never roll it.
         const side = nx * cy - nz * sy // push along local +X (left)
-        if (Math.abs(side) > 0.35) {
-          this.rollVel += -side * (j / this.H.mass) * P().impactRoll
+        const dv = j / this.H.mass
+        if (Math.abs(side) > 0.45 && dv > 2.0) {
+          // Take the strongest kick instead of summing: repeated scrapes
+          // along a parapet must not wind the body up and flip the car.
+          const kick = clamp(-side * (dv - 2.0) * P().impactRoll, -P().maxRollVel, P().maxRollVel)
+          if (Math.abs(kick) > Math.abs(this.rollVel)) this.rollVel = kick
         }
         this.damage = clamp(this.damage + (j / this.H.mass) * P().damageGain * this.H.collisionDamageMult / 40, 0, 1)
         const impact = -vn
@@ -816,8 +822,10 @@ export class CarPhysics {
     // Sideways shoves tip the body.
     const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw)
     const side = jx * cy - jz * sy
-    if (Math.abs(side) > 0.35 * Math.hypot(jx, jz)) {
-      this.rollVel += -Math.sign(side) * (Math.hypot(jx, jz) / this.H.mass) * P().impactRoll * 0.6
+    const dv = Math.hypot(jx, jz) / this.H.mass
+    if (Math.abs(side) > 0.45 * Math.hypot(jx, jz) && dv > 2.0) {
+      const kick = clamp(-Math.sign(side) * (dv - 2.0) * P().impactRoll * 0.6, -P().maxRollVel, P().maxRollVel)
+      if (Math.abs(kick) > Math.abs(this.rollVel)) this.rollVel = kick
     }
   }
 

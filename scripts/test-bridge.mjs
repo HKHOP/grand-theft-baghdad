@@ -69,18 +69,21 @@ const net = roadNetwork()
 const terrain = getTerrain()
 
 // Same ground() as World.ts (bridge deck when you are on it, terrain otherwise).
-const deckCache = new Map()
+// Only the locate step is cached — the height is evaluated per point, so the
+// ramp stays a smooth slope instead of a 1 m staircase.
+const { locateOnBridge, bridgeHeightAtLoc } = require(path.join(outDir, 'mesh.cjs'))
+const deckLocCache = new Map()
 const bridgeDeckAt = (x, z) => {
   const ri = net.bridgeRoadAt(x, z)
   if (ri < 0) return -Infinity
-  const key = `${ri},${Math.round(x)},${Math.round(z)}`
-  let y = deckCache.get(key)
-  if (y === undefined) {
-    y = bridgeHeightAt(net, terrain, ri, x, z)
-    if (deckCache.size > 50000) deckCache.clear()
-    deckCache.set(key, y)
+  const key = `${ri},${Math.round(x / 2)},${Math.round(z / 2)}`
+  let loc = deckLocCache.get(key)
+  if (loc === undefined) {
+    loc = locateOnBridge(net, ri, x, z)
+    if (deckLocCache.size > 40000) deckLocCache.clear()
+    deckLocCache.set(key, loc)
   }
-  return y
+  return bridgeHeightAtLoc(net, terrain, ri, x, z, loc)
 }
 const ground = (x, z, refY = Infinity) => {
   const base = groundAt(terrain, x, z) + net.liftAt(x, z)
@@ -128,18 +131,21 @@ for (const [x, z] of best.pts) {
 console.log(`colliders around the run: ${cols.length}`)
 
 // --- drive it -------------------------------------------------------------
+const _def = CONFIG.car.models.charger
 const rig = {
   root: new THREE.Group(),
   tilt: new THREE.Group(),
-  door: new THREE.Group(),
+  doors: _def.doors.map(() => new THREE.Group()),
   steer: new THREE.Group(),
-  seat: new THREE.Group(),
+  seats: _def.seats.map(() => new THREE.Group()),
   wheels: [],
   gripL: new THREE.Vector3(), gripR: new THREE.Vector3(), starter: new THREE.Vector3(),
   lights: { brake: [], head: [] },
-  def: CONFIG.car.models.charger,
+  def: _def,
 }
-rig.root.add(rig.tilt, rig.door, rig.steer, rig.seat)
+rig.root.add(rig.tilt, rig.steer)
+rig.doors.forEach((d) => rig.tilt.add(d))
+rig.seats.forEach((s) => rig.tilt.add(s))
 const car = new Car(rig)
 const [x0, z0] = best.pts[0]
 const [x1, z1] = best.pts[1]
@@ -185,18 +191,46 @@ let stalls = 0
 let steps = 0
 let peakAir = 0
 let airFrames = 0
+let maxImpact = 0, hits = 0
 for (let i = 0; i < 60 * 14; i++) {
   car.step(DT, { throttle: 1, steer: steerTo(), handbrake: false }, cols, ground)
   steps++
   minSpeed = Math.min(minSpeed, car.speed)
   if (car.speed < 4) stalls++
   if (car.airborne) { airFrames++; peakAir = Math.max(peakAir, car.y - ground(car.x, car.z)) }
+  if (car.lastHit) { maxImpact = Math.max(maxImpact, car.lastHit.impact); hits++ }
   if (verbose && i % 15 === 0) {
     console.log(`  t=${(i * DT).toFixed(2)} x=${car.x.toFixed(1)} z=${car.z.toFixed(1)} ` +
       `y=${car.y.toFixed(2)} surface=${ground(car.x, car.z).toFixed(2)} ` +
       `deck=${bridgeDeckAt(car.x, car.z) === -Infinity ? 'off' : bridgeDeckAt(car.x, car.z).toFixed(2)} ` +
-      `v=${(car.speed * 3.6).toFixed(0)} km/h${car.airborne ? ' AIR' : ''}`)
+      `v=${(car.speed * 3.6).toFixed(0)} km/h${car.airborne ? ' AIR' : ''} roll=${(car.rollAngle * 57.3).toFixed(0)} vy=${car.p.vy.toFixed(1)}${car.flipped ? ' FLIPPED' : ''}`)
   }
 }
+console.log(`bridge hits: ${hits}, max impact ${maxImpact.toFixed(1)} m/s`)
 console.log(`after ${(steps * DT).toFixed(1)} s: ${(car.speed * 3.6).toFixed(0)} km/h, ` +
   `lowest speed ${(minSpeed * 3.6).toFixed(0)} km/h, frames under 4 m/s: ${stalls}, air ${airFrames} frames (peak ${peakAir.toFixed(2)} m)`)
+
+// --- the ramp must be a SMOOTH slope, not a staircase ---------------------
+// (the deck height used to be cached per metre: 20 cm steps every metre that
+//  threw cars off the approach).
+{
+  let maxSlope = 0, prev = null, bad = 0
+  const STEP = 0.25
+  for (let i = 0; i + 1 < best.pts.length; i++) {
+    const [ax, az] = best.pts[i], [bx, bz] = best.pts[i + 1]
+    const len = Math.hypot(bx - ax, bz - az)
+    for (let d = 0; d < len; d += STEP) {
+      const t = d / len
+      const h = bridgeDeckAt(ax + (bx - ax) * t, az + (bz - az) * t)
+      if (h === -Infinity) { prev = null; continue }
+      if (prev !== null) {
+        const slope = Math.abs(h - prev) / STEP
+        maxSlope = Math.max(maxSlope, slope)
+        if (slope > 0.45) { bad++; if (bad < 4) console.log(`   step at ${(ax + (bx - ax) * t).toFixed(1)}, ${(az + (bz - az) * t).toFixed(1)}: ${prev.toFixed(2)} → ${h.toFixed(2)} (${(slope * 100).toFixed(0)}%) ri=${net.bridgeRoadAt(ax + (bx - ax) * t, az + (bz - az) * t)}`) }
+      }
+      prev = h
+    }
+  }
+  console.log(`ramp profile: max slope ${(maxSlope * 100).toFixed(0)}% over 25 cm samples, ${bad} stair steps`)
+  if (bad > 0) { console.log('FAIL: the bridge ramp is stepped, not a slope'); process.exit(1) }
+}

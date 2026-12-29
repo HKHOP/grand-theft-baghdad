@@ -401,7 +401,8 @@ export const CONFIG = {
       flipAngle: 1.6, // rad — on its side/roof from here: no driving, get out
       flipBackChance: 0.45, // chance one shove rolls it back onto its wheels
       flipBackTime: 0.8, // s that shove takes
-      impactRoll: 1.5, // roll kick per m/s of sideways impact
+      impactRoll: 1.9, // roll kick per m/s of sideways impact
+      maxRollVel: 15, // rad/s cap on a collision roll kick
       restitution: 0.15, // bounce off walls
       damageGain: 1.0, // damage per m/s of impact
       kerbClearance: 0.25, // collider tops below the road + this are road, not wall

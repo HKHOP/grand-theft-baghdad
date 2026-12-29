@@ -257,11 +257,25 @@ export function bridgeDeckY(net: RoadNetwork, terrain: Terrain, ri: number): num
  * ramping down to the ground only at the chain's abutment ends. Shared
  * with the physics (World.ground), so feet follow the slope.
  */
-export function bridgeHeightAt(net: RoadNetwork, terrain: Terrain, ri: number, x: number, z: number): number {
-  const info = chainInfo(net, terrain, ri)
+/**
+ * Where a point sits along a bridge way: the nearest segment and the arc
+ * length from the way's start to that segment's start. This is the expensive
+ * part (a linear scan of the way), so callers cache it — the HEIGHT itself
+ * must still be evaluated per point, or a coarse cache turns the ramp into
+ * a staircase (which is exactly what made cars flip on bridge approaches).
+ */
+export interface BridgeLoc {
+  seg: number
+  /** Arc length from the way's first point to `seg`'s first point. */
+  before: number
+  /** Arc length at the start of the neighbouring segments (for refinement). */
+  prevBefore: number
+  nextBefore: number
+}
+
+export function locateOnBridge(net: RoadNetwork, ri: number, x: number, z: number): BridgeLoc {
   const r = net.roads[ri]
   const s = r.start
-  // Nearest point on this way, and its distance from the way's stored start.
   let bestD = Infinity, bestI = s, bestT = 0
   for (let i = s; i < s + r.count - 1; i++) {
     const ax = net.x(i), az = net.z(i), bx = net.x(i + 1), bz = net.z(i + 1)
@@ -274,7 +288,45 @@ export function bridgeHeightAt(net: RoadNetwork, terrain: Terrain, ri: number, x
   }
   let before = 0
   for (let i = s; i < bestI; i++) before += Math.hypot(net.x(i + 1) - net.x(i), net.z(i + 1) - net.z(i))
-  before += Math.hypot(net.x(bestI + 1) - net.x(bestI), net.z(bestI + 1) - net.z(bestI)) * bestT
+  const segLen = Math.hypot(net.x(bestI + 1) - net.x(bestI), net.z(bestI + 1) - net.z(bestI))
+  const prevLen = bestI > s ? Math.hypot(net.x(bestI) - net.x(bestI - 1), net.z(bestI) - net.z(bestI - 1)) : 0
+  return { seg: bestI, before, prevBefore: Math.max(0, before - prevLen), nextBefore: before + segLen }
+}
+
+/** Exact deck height at (x,z) given the way location from locateOnBridge. */
+export function bridgeHeightAtLoc(
+  net: RoadNetwork, terrain: Terrain, ri: number, x: number, z: number, loc: BridgeLoc,
+): number {
+  const info = chainInfo(net, terrain, ri)
+  // Refine the (cached) segment against its neighbours so the arc length —
+  // and therefore the height — is exact at the query point, not quantised
+  // to whatever cell the locate call was cached on.
+  let bestI = loc.seg
+  let before0 = loc.before
+  {
+    let bestD = Infinity
+    const cands: Array<[number, number]> = [
+      [loc.seg - 1, loc.prevBefore], [loc.seg, loc.before], [loc.seg + 1, loc.nextBefore],
+    ]
+    const r = net.roads[ri]
+    for (const [i, b] of cands) {
+      if (i < r.start || i >= r.start + r.count - 1) continue
+      const ax = net.x(i), az = net.z(i), bx = net.x(i + 1), bz = net.z(i + 1)
+      const dx = bx - ax, dz = bz - az
+      const l2 = dx * dx + dz * dz
+      let t = l2 > 0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0
+      t = t < 0 ? 0 : t > 1 ? 1 : t
+      const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t))
+      if (d < bestD) { bestD = d; bestI = i; before0 = b }
+    }
+  }
+  const ax = net.x(bestI), az = net.z(bestI)
+  const bx = net.x(bestI + 1), bz = net.z(bestI + 1)
+  const dx = bx - ax, dz = bz - az
+  const l2 = dx * dx + dz * dz
+  let bestT = l2 > 0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0
+  bestT = bestT < 0 ? 0 : bestT > 1 ? 1 : bestT
+  const before = before0 + Math.hypot(dx, dz) * bestT
   const sChain = info.reverse ? info.startDist + (info.wayLen - before) : info.startDist + before
   const toEnd = Math.min(sChain, info.totalLen - sChain)
   const t = toEnd >= info.ramp ? 1 : Math.max(0, toEnd) / info.ramp
@@ -305,6 +357,11 @@ export function bridgeHeightAt(net: RoadNetwork, terrain: Terrain, ri: number, x
     return Math.max(h, floor)
   }
   return h
+}
+
+/** Exact deck height at a point on a bridge span (locates + evaluates). */
+export function bridgeHeightAt(net: RoadNetwork, terrain: Terrain, ri: number, x: number, z: number): number {
+  return bridgeHeightAtLoc(net, terrain, ri, x, z, locateOnBridge(net, ri, x, z))
 }
 
 /** Quad strip between two centreline samples, subdivided across the width. */

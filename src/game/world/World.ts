@@ -8,7 +8,7 @@ import { DISTRICTS, RIVER_HALF, SPAWN, tigrisX } from './districts'
 import { LANDMARKS } from './landmarks'
 import { buildAllLandmarks, type LandmarkInstance } from './landmarkBuilders'
 import { ALL_MAIN_ROADS } from './roads'
-import { bridgeHeightAt, buildRoadMeshesForChunk, roadCollidersForChunk } from './roadMesh'
+import { bridgeHeightAtLoc, locateOnBridge, buildRoadMeshesForChunk, roadCollidersForChunk, type BridgeLoc } from './roadMesh'
 import { roadNetwork, toMapRoads } from './RoadNetwork'
 import { getTerrain, groundAt, type Terrain } from './terrain'
 import { buildTerrainChunkGeometry, terrainMaterial } from './terrainMesh'
@@ -343,21 +343,23 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
 
   // Bridge decks are absolute surfaces (they can be far above the ground, or
   // over the Tigris), so they are checked separately from the small ribbon
-  // lift. Deck heights are cached per road.
-  const deckCache = new Map<string, number>()
+  // lift. Only the expensive locate step is cached — the HEIGHT is evaluated
+  // at the exact query point, because caching it per metre turned the ramps
+  // into 1 m stairs and threw cars off them.
+  const deckLocCache = new Map<string, BridgeLoc>()
   const bridgeDeckAt = (x: number, z: number): number => {
     const net = roadNetwork()
     if (!net) return -Infinity
     const ri = net.bridgeRoadAt(x, z)
     if (ri < 0) return -Infinity
-    const key = `${ri},${Math.round(x)},${Math.round(z)}`
-    let y = deckCache.get(key)
-    if (y === undefined) {
-      y = bridgeHeightAt(net, terrain, ri, x, z)
-      if (deckCache.size > 20000) deckCache.clear()
-      deckCache.set(key, y)
+    const key = `${ri},${Math.round(x / 2)},${Math.round(z / 2)}`
+    let loc = deckLocCache.get(key)
+    if (loc === undefined) {
+      loc = locateOnBridge(net, ri, x, z)
+      if (deckLocCache.size > 40000) deckLocCache.clear()
+      deckLocCache.set(key, loc)
     }
-    return y
+    return bridgeHeightAtLoc(net, terrain, ri, x, z, loc)
   }
 
   // A bridge deck is only floor for a body that is ON it. A player walking
