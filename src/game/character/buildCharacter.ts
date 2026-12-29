@@ -188,6 +188,17 @@ export function buildCharacter(shirtColor = 0x2e7d6b): CharacterRig {
     })
   }
 
+  // Cast AND receive: meshes set castShadow individually, but receive was
+  // never set anywhere, so the avatar stayed fully lit standing under a
+  // bridge/building shadow. One pass over the finished rig covers every
+  // body part (anchors are Groups and are skipped).
+  group.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      o.castShadow = true
+      o.receiveShadow = true
+    }
+  })
+
   return {
     group, hips, spine, torso: spine, neck, head, chest,
     armL: aL.shoulder, armR: aR.shoulder, foreL: aL.fore, foreR: aR.fore,

@@ -83,8 +83,13 @@ function buildSkyAndSun(scene: THREE.Scene, shadows: boolean): THREE.Directional
     sun.shadow.camera.top = s; sun.shadow.camera.bottom = -s
     sun.shadow.camera.near = 50
     sun.shadow.camera.far = 360
-    sun.shadow.bias = -0.0002
-    sun.shadow.normalBias = 0.06
+    sun.shadow.bias = -0.0004
+    // 0.03 (was 0.06): normalBias offsets the receiver sample along its
+    // normal — 6 cm pushed samples clean off the character's limbs
+    // (r≈3–7 cm at bodyScale), leaking shadows so he stayed lit inside
+    // them. 3 cm still suppresses terrain acne at 5.4 cm texels with
+    // the slightly deeper bias above.
+    sun.shadow.normalBias = 0.03
     sun.shadow.radius = 2
   }
   scene.add(sun)
