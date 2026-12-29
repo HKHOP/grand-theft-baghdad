@@ -180,6 +180,14 @@ export const CONFIG = {
     powerGrip: 0.72, // grip at full throttle (power slide out of a corner)
     slipDrag: 5.0, // m/s² scrubbed off while travelling sideways
     handbrake: 8.0, // m/s² of braking when Space is held (light: it is for sliding)
+    // --- vertical: ramps, crests, air time ---------------------------------
+    gravity: -22, // m/s² once the wheels leave the road
+    airGap: 0.05, // the ballistic arc must beat the surface by this to take off
+    stepDown: 0.3, // the surface falling further than this in one step IS air
+    airLook: 3.0, // metres ahead the arc is compared against the ground
+    kerbClearance: 0.25, // a collider topping out below (surface + this) is
+    //                      road, not a wall (bridge piers sit just under the
+    //                      deck — they used to stop the car dead on the ramp)
     // Half-extents of the collision footprint (3 circles along the spine).
     bodyRadius: 0.95,
     footprint: [-1.55, 0, 1.55],

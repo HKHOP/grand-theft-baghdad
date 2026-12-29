@@ -364,6 +364,86 @@ console.log('\n2b. handling (does it behave like a car you can lose?)')
 }
 
 // =========================================================================
+// 2c. RAMPS, BRIDGE DECKS AND AIR
+// =========================================================================
+console.log('\n2c. ramps / bridge decks (momentum must survive, and it can fly)')
+{
+  const DT = 1 / 60
+  const mk = () => new Car(mockRig())
+
+  // A bridge approach: 40 m ramp up to a 6 m deck. A pier box sits under the
+  // ramp with its top 0.85 m below the deck — exactly like the real bridges
+  // (DECK_SKIRT). It used to read as a wall and stop the car dead.
+  const rampGround = (x, z) => (z < 0 ? 0 : z < 40 ? (z / 40) * 6 : 6)
+  const car = mk()
+  car.placeAt(0, -40, 0, rampGround)
+  car.engineOn = true
+  car.speed = 25
+  // A pier at z = 10: its top is DECK_SKIRT (0.85 m) under the deck there.
+  const pier = { minX: -6, maxX: 6, minZ: 8, maxZ: 12, height: rampGround(0, 10) - 0.85, base: 0, kind: 'bridge' }
+  let minV = 99
+  for (let i = 0; i < 60 * 4; i++) {
+    car.step(DT, { throttle: 1, steer: 0, handbrake: false }, [pier], rampGround)
+    if (car.z > 0) minV = Math.min(minV, car.speed)
+  }
+  check('bridge pier hidden under the deck does not stop the car', minV > 20 && car.z > 40,
+    `lowest speed on the way up ${fmt(minV * 3.6, 0)} km/h, reached z=${fmt(car.z, 0)} y=${fmt(car.y, 2)}`)
+  check('drives up onto the deck', Math.abs(car.y - 6) < 0.3, `y=${fmt(car.y, 2)} vs deck 6.00`)
+
+  // A ramp that ends in a drop: the car must leave the ground and fly.
+  const cliff = (x, z) => (z < 0 ? 0 : z < 30 ? (z / 30) * 4 : 0)
+  const flyer = mk()
+  flyer.placeAt(0, -20, 0, cliff)
+  flyer.engineOn = true
+  flyer.speed = 32
+  let airTime = 0, peakAir = 0, landed = false
+  for (let i = 0; i < 60 * 6; i++) {
+    flyer.step(DT, { throttle: 1, steer: 0, handbrake: false }, [], cliff)
+    if (flyer.airborne) {
+      airTime += DT
+      peakAir = Math.max(peakAir, flyer.y - cliff(flyer.x, flyer.z))
+    } else if (airTime > 0) { landed = true; break }
+  }
+  console.log(`       ramp launch at 115 km/h: ${fmt(airTime, 2)} s of air, peak ${fmt(peakAir, 2)} m above the ground`)
+  check('takes off off the end of a ramp and lands', airTime > 0.35 && landed, `${fmt(airTime, 2)} s airborne`)
+  check('lands back on the ground', landed && !flyer.airborne && Math.abs(flyer.y - cliff(flyer.x, flyer.z)) < 0.1)
+
+  // Driving UNDER a bridge: the deck is 8 m up. World.ground only hands
+  // back a deck when you are at deck level (refY), so the car must stay on
+  // the road below it — it used to be flung up on top of the deck.
+  const under = (x, z, refY = Infinity) => {
+    const base = 0
+    const deck = Math.abs(x) < 8 && Math.abs(z) < 60 ? 8 : -Infinity
+    return deck > base && refY >= deck - 0.6 ? deck : base
+  }
+  const tunneler = mk()
+  tunneler.placeAt(0, -50, 0, (x, z) => under(x, z, 0))
+  tunneler.engineOn = true
+  tunneler.speed = 25
+  let maxY = 0
+  for (let i = 0; i < 60 * 4; i++) {
+    // replicate World.ground's refY rule by passing the car's own height
+    const g = (x, z, refY = Infinity) => under(x, z, refY)
+    tunneler.step(DT, { throttle: 1, steer: 0, handbrake: false }, [], g)
+    maxY = Math.max(maxY, tunneler.y)
+  }
+  check('driving under a bridge does not launch it onto the deck', maxY < 1.0 && tunneler.z > -20,
+    `peak y=${fmt(maxY, 2)} (deck is 8 m up), reached z=${fmt(tunneler.z, 0)}`)
+
+  // ...and flat road never launches it (no phantom hops).
+  const flatCar = mk()
+  flatCar.placeAt(0, 0, 0, () => 0)
+  flatCar.engineOn = true
+  flatCar.speed = 40
+  let hops = 0
+  for (let i = 0; i < 60 * 3; i++) {
+    flatCar.step(DT, { throttle: 1, steer: 0, handbrake: false }, [], () => 0)
+    if (flatCar.airborne) hops++
+  }
+  check('stays glued to flat road at 144 km/h', hops === 0, `${hops} airborne frames`)
+}
+
+// =========================================================================
 // 3. ENTER SEQUENCE
 // =========================================================================
 console.log('\n3. get-in choreography (real CarEntry + real Character)')

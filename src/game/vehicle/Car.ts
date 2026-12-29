@@ -36,6 +36,11 @@ export class Car {
   travelYaw = 0
   /** Signed speed along the travel direction, m/s. */
   speed = 0
+  /** Vertical speed (m/s) and whether the car is off the ground. */
+  vy = 0
+  airborne = false
+  /** 0..1 suspension compression from the last landing (drives the body dip). */
+  private landSquash = 0
   /** Front-wheel angle in rad (+ = wheels point left). */
   steerAngle = 0
   engineOn = false
@@ -55,6 +60,8 @@ export class Car {
   private pitch = 0
   private leanRoll = 0
   private leanPitch = 0
+  /** Ground height under the car this step (set in step(); read by collisions). */
+  private surfaceY = 0
   /** Box the world uses to keep pedestrians out of the car (see footBox()). */
   private footBoxes: BoxCollider[]
 
@@ -71,7 +78,7 @@ export class Car {
   get forwardX() { return Math.sin(this.yaw) }
   get forwardZ() { return Math.cos(this.yaw) }
 
-  placeAt(x: number, z: number, yaw: number, ground: (x: number, z: number) => number) {
+  placeAt(x: number, z: number, yaw: number, ground: GroundFn) {
     this.x = x
     this.z = z
     this.yaw = yaw
@@ -94,7 +101,7 @@ export class Car {
     dt: number,
     input: CarInput,
     colliders: readonly BoxCollider[],
-    ground: (x: number, z: number) => number,
+    ground: GroundFn,
   ) {
     const canDrive = this.engineOn
     const throttle = canDrive ? clamp(input.throttle, -1, 1) : 0
@@ -129,7 +136,7 @@ export class Car {
     }
     // Travelling sideways scrubs speed off — that is what makes a long
     // drift cost you corner exit speed (and gives a slide a natural end).
-    const scrub = Math.abs(Math.sin(slip)) * C.slipDrag * dt
+    const scrub = this.airborne ? 0 : Math.abs(Math.sin(slip)) * C.slipDrag * dt
     this.speed = Math.abs(this.speed) <= scrub ? 0 : this.speed - Math.sign(this.speed) * scrub
     // Quadratic air drag + handbrake / parked.
     this.speed -= this.speed * Math.abs(this.speed) * C.drag * dt
@@ -152,7 +159,9 @@ export class Car {
     // tail comes round: handbrakeYaw is the drift.
     const yawRate = (this.speed / C.wheelBase) * Math.tan(this.steerAngle)
     const yawCap = (C.gripLat / Math.max(absSpeed, 3)) * (input.handbrake ? C.handbrakeYaw : 1)
-    this.yaw += clamp(yawRate, -yawCap, yawCap) * dt
+    // In the air there is nothing to push against: the heading and the
+    // travel direction are frozen until the wheels come back down.
+    if (!this.airborne) this.yaw += clamp(yawRate, -yawCap, yawCap) * dt
 
     // --- travel direction: the tyres drag the velocity back in line with ---
     // the heading. Grip is full while the slip is small, falls away past
@@ -164,13 +173,17 @@ export class Car {
     if (input.handbrake) grip *= C.handbrakeGrip
     if (throttle > 0.5) grip *= C.powerGrip
     const follow = (grip / Math.max(absSpeed, 3)) * dt
-    this.travelYaw += clamp(angleDelta(this.travelYaw, this.yaw), -follow, follow)
+    if (!this.airborne) this.travelYaw += clamp(angleDelta(this.travelYaw, this.yaw), -follow, follow)
 
     const px = this.x, pz = this.z
     this.x += Math.sin(this.travelYaw) * this.speed * dt
     this.z += Math.cos(this.travelYaw) * this.speed * dt
 
     // --- world collisions: three circles along the car's spine -----------
+    // Pass the car's own height: World.ground only hands back a bridge DECK
+    // when you are at deck level, so driving UNDER a bridge stays under it
+    // (with no refY the deck always won and the car was flung up on top).
+    this.surfaceY = ground(this.x, this.z, this.y)
     const hit = this.resolveCollisions(colliders)
     if (hit) {
       // Bleed speed off the wall: a straight-on hit stops the car, a graze
@@ -187,16 +200,62 @@ export class Car {
     const s = Math.sin(this.yaw), c = Math.cos(this.yaw)
     const wb = C.wheelBase
     const track = 1.7
-    const sample = (lx: number, lz: number) => ground(this.x + lx * c + lz * s, this.z - lx * s + lz * c)
+    const sample = (lx: number, lz: number) => ground(this.x + lx * c + lz * s, this.z - lx * s + lz * c, this.y)
     const hFL = sample(track / 2, wb / 2), hFR = sample(-track / 2, wb / 2)
     const hRL = sample(track / 2, -wb / 2), hRR = sample(-track / 2, -wb / 2)
-    const targetY = (hFL + hFR + hRL + hRR) / 4
-    const targetPitch = Math.atan2((hFL + hFR) / 2 - (hRL + hRR) / 2, wb)
-    const targetRoll = Math.atan2((hFL + hRL) / 2 - (hFR + hRR) / 2, track)
+    // Support height. Normally the four wheels average out (a slope, a
+    // ramp). But when ONE wheel is over an edge — the lip of a bridge deck,
+    // a kerb, a cliff — averaging drags the whole car down to meet it and
+    // kills the launch. When the samples disagree that much, sit on the
+    // wheels that still have road under them.
+    const hMin = Math.min(hFL, hFR, hRL, hRR)
+    const hMax = Math.max(hFL, hFR, hRL, hRR)
+    const surfaceY = hMax - hMin > 0.9 ? hMax : (hFL + hFR + hRL + hRR) / 4
+    const targetPitch = clamp(Math.atan2((hFL + hFR) / 2 - (hRL + hRR) / 2, wb), -0.45, 0.45)
+    const targetRoll = clamp(Math.atan2((hFL + hRL) / 2 - (hFR + hRR) / 2, track), -0.45, 0.45)
     const k = 1 - Math.exp(-14 * dt)
-    this.y += (targetY - this.y) * k
-    this.pitch += (targetPitch - this.pitch) * k
-    this.roll += (targetRoll - this.roll) * k
+    if (!this.airborne && this.y - surfaceY > C.stepDown) {
+      // The ground dropped away further than the suspension can follow (the
+      // lip of a ramp, the end of a bridge): stay where we are and fly. The
+      // height must NOT be snapped down to the new surface first — that
+      // teleport is what killed the launch.
+      this.airborne = true
+    }
+    if (!this.airborne) {
+      // On the road. The height follows the surface, and the RATE it was
+      // climbing becomes the car's vertical speed — that is the ramp's
+      // launch speed, kept for the moment the ground drops away.
+      this.vy = dt > 0 ? clamp((surfaceY - this.y) / dt, -25, 25) : 0
+      this.y = surfaceY
+      this.pitch += (targetPitch - this.pitch) * k
+      this.roll += (targetRoll - this.roll) * k
+      // Leave the ground when what is a step ahead is BELOW the arc the car
+      // would fly on its own (crest of a bridge ramp, a kerb, a cliff):
+      // gravity alone can no longer hold it on the surface.
+      // Look ahead along the road, not one 1/60 s step: a crest only throws
+      // the car if the drop shows up before gravity can pull it down.
+      const look = C.airLook
+      const tAhead = look / Math.max(absSpeed, 1)
+      const ax = this.x + Math.sin(this.travelYaw) * look
+      const az = this.z + Math.cos(this.travelYaw) * look
+      const ahead = ground(ax, az, this.y)
+      const arc = this.y + this.vy * tAhead + 0.5 * C.gravity * tAhead * tAhead
+      if (ahead < arc - C.airGap) this.airborne = true
+    } else {
+      // Airborne: plain ballistics. No grip, no steering bite — just the
+      // arc, until something comes back up to meet the wheels.
+      this.vy += C.gravity * dt
+      this.y += this.vy * dt
+      // Only land on the way DOWN: just after take-off the road is still
+      // under the wheels, and landing on it there cancelled the jump.
+      if (this.vy <= 0 && this.y <= surfaceY) {
+        this.landSquash = Math.min(1, -this.vy / 14) // suspension takes the hit
+        this.y = surfaceY
+        this.vy = 0
+        this.airborne = false
+      }
+    }
+    this.landSquash = Math.max(0, this.landSquash - dt * 3.4)
 
     // Suspension feel: lean out of corners, nose down under braking.
     const leanR = clamp(-yawRate * this.speed * 0.045, -0.075, 0.075)
@@ -236,6 +295,8 @@ export class Car {
     r.root.position.set(this.x, this.y, this.z)
     r.root.rotation.set(0, this.yaw, 0)
     r.tilt.rotation.set(-this.pitch - this.leanPitch, 0, this.roll + this.leanRoll)
+    // Landing: the suspension eats the hit (the body dips, then springs back).
+    r.tilt.position.y = -this.landSquash * 0.14
     r.door.rotation.y = C.anchors.doorOpen * this.doorOpen
     r.steer.rotation.z = this.steerAngle * 2.4 // wheel turns faster than the road wheels
     for (const w of r.wheels) {
@@ -266,6 +327,10 @@ export class Car {
           // into the next — the car jittered between two spots every frame.
           if (this.selfBoxes.has(b)) continue
           const base = b.base ?? 0
+          // Anything at or below the surface we are driving on is road, not
+          // wall: bridge pier boxes top out just under the deck, and treating
+          // them as obstacles stopped the car dead on the bridge approach.
+          if (b.height <= this.surfaceY + C.kerbClearance) continue
           if (this.y + 1.4 < base || this.y > b.height) continue
           const qx = clamp(cx, b.minX, b.maxX)
           const qz = clamp(cz, b.minZ, b.maxZ)
@@ -328,6 +393,13 @@ export class Car {
 }
 
 const clamp = THREE.MathUtils.clamp
+
+/**
+ * World floor sampler: height at (x,z), and — crucially — `refY`, the height
+ * of the thing asking. World.ground only returns a bridge DECK when refY is
+ * up at deck level, so a car driving under a bridge stays under it.
+ */
+export type GroundFn = (x: number, z: number, refY?: number) => number
 
 /** Shortest signed angle from a to b (rad). */
 function angleDelta(a: number, b: number) {
