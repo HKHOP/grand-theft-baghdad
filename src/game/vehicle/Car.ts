@@ -102,12 +102,25 @@ export class Car {
   /** Half width / height of the shell — how far a rolled body hangs down. */
   private halfW = 1.03
   private bodyH = 1.49
+  /** Collision footprint measured from THIS model's own shell: the circle
+   *  radius (half the body width) and their offsets along its length. */
+  private bodyRadius = C.bodyRadius
+  private footprint: number[] = C.footprint
 
   constructor(public rig: CarRig) {
     const bb = new THREE.Box3().setFromObject(rig.root)
     const sz = bb.getSize(new THREE.Vector3())
     if (Number.isFinite(sz.x) && sz.x > 0.5) { this.halfW = sz.x / 2; this.bodyH = sz.y }
-    this.footBoxes = C.footprint.map(() => ({
+    if (Number.isFinite(sz.z) && sz.z > 1) {
+      // A row of circles as wide as the shell, spaced to cover its length
+      // without sticking out past the bumpers.
+      this.bodyRadius = this.halfW
+      const span = Math.max(0, sz.z / 2 - this.halfW)
+      const n = Math.max(2, Math.round((sz.z - sz.x) / sz.x) + 1)
+      this.footprint = Array.from({ length: n }, (_, i) =>
+        (n === 1 ? 0 : -span + (2 * span * i) / (n - 1)))
+    }
+    this.footBoxes = this.footprint.map(() => ({
       minX: 0, maxX: 0, minZ: 0, maxZ: 0, height: 1.45, kind: 'prop',
     }))
     this.selfBoxes = new Set(this.footBoxes)
@@ -421,13 +434,13 @@ export class Car {
    * it touched anything. Circles (not boxes) keep corner slides smooth.
    */
   private resolveCollisions(colliders: readonly BoxCollider[]): boolean {
-    const R = C.bodyRadius
+    const R = this.bodyRadius
     const s = Math.sin(this.yaw), c = Math.cos(this.yaw)
     let touched = false
     for (let iter = 0; iter < 2; iter++) {
       let worst = 0
       let nx = 0, nz = 0
-      for (const off of C.footprint) {
+      for (const off of this.footprint) {
         // Circle centre for a spine point at `off` metres along forward.
         const cx = this.x + s * off
         const cz = this.z + c * off
@@ -491,10 +504,10 @@ export class Car {
    */
   updateFootBoxes(): BoxCollider[] {
     const s = Math.sin(this.yaw), c = Math.cos(this.yaw)
-    const R = C.bodyRadius
-    for (let i = 0; i < C.footprint.length; i++) {
-      const cx = this.x + s * C.footprint[i]
-      const cz = this.z + c * C.footprint[i]
+    const R = this.bodyRadius
+    for (let i = 0; i < this.footprint.length; i++) {
+      const cx = this.x + s * this.footprint[i]
+      const cz = this.z + c * this.footprint[i]
       const box = this.footBoxes[i]
       box.minX = cx - R; box.maxX = cx + R
       box.minZ = cz - R; box.maxZ = cz + R
