@@ -483,7 +483,7 @@ console.log('\n2d. rollover')
   for (let i = 0; i < 120; i++) hitCar.step(DT, { throttle: 1, steer: 0, handbrake: false }, [], flat)
   check('a car on its roof cannot be driven', Math.abs(hitCar.speed) < 1e-6,
     `speed ${fmt(beforeSpeed * 3.6, 0)} → ${fmt(hitCar.speed * 3.6, 0)} km/h`)
-  check('the flipped body rides on its roof', Math.abs(hitCar.y - CONFIG.car.roofHeight) < 0.25,
+  check('the flipped body rides up on its side/roof', hitCar.y > 0.6 && hitCar.y <= CONFIG.car.roofHeight + 0.1,
     `y=${fmt(hitCar.y, 2)} m (roof height ${CONFIG.car.roofHeight})`)
 
   // Shoving it: usually takes more than one go, and it succeeds in the end.

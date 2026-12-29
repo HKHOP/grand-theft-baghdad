@@ -226,8 +226,12 @@ export class Car {
       }
       // A sideways knock at speed trips the car over — head-on hits just stop it.
       const knocked = Math.abs(Math.abs(vBeforeHit) - Math.abs(this.speed))
-      if (knocked > 2 && !this.tipped && this.righting <= 0) {
-        this.rollVel += -this.hitSide * knocked * C.impactRoll
+      const side = Math.abs(this.hitSide)
+      // Only a genuinely SIDEWAYS knock rolls it. Squaring the side factor and
+      // requiring a real side component keeps a head-on (or near head-on) wall
+      // hit from flipping the car — it used to roll it over every time.
+      if (knocked > 2 && side > C.impactSide && !this.tipped && this.righting <= 0) {
+        this.rollVel += -this.hitSide * side * knocked * C.impactRoll
       }
     }
 

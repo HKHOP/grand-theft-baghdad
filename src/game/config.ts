@@ -264,6 +264,7 @@ export const CONFIG = {
     flipDamp: 1.6, // 1/s
     flipAngle: 1.6, // rad — on its side/roof from here: no driving, get out
     impactRoll: 1.6, // rad/s of roll per m/s lost in a SIDEWAYS hit
+    impactSide: 0.35, // ...and the hit must be at least this sideways (0–1)
     roofHeight: 1.49, // m the roof sits above the origin when it is inverted
     // Getting it back: a shove only works if it rolls over the balance
     // point, so it usually takes a few goes.

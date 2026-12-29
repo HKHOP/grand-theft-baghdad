@@ -150,8 +150,10 @@ export function buildCarRig(src: THREE.Object3D, def: CarModelDef): {
     door.position.set(hinge.x, 0, hinge.z)
     doorNode.position.set(-hinge.x, 0, -hinge.z)
     door.add(doorNode)
-    norm.add(door)
   }
+  // Always in the tree: a model with no door node still needs the named
+  // pivot to exist, or cloning the rig loses it and Car.syncRig throws.
+  norm.add(door)
 
   // --- steering wheel ----------------------------------------------------
   const steerPivot = new THREE.Group()
@@ -160,16 +162,16 @@ export function buildCarRig(src: THREE.Object3D, def: CarModelDef): {
   steer.name = 'car-steer-spin'
   const steerNode = P.steer ? parts[P.steer] : null
   const axis = new THREE.Vector3(...def.steerAxis).normalize()
+  steerPivot.position.set(def.steer.x, def.steer.y, def.steer.z)
+  steerPivot.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis)
+  steerPivot.add(steer)
   if (steerNode) {
-    steerPivot.position.set(def.steer.x, def.steer.y, def.steer.z)
-    steerPivot.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis)
-    steerPivot.add(steer)
     // The node keeps its own transform, so re-centre it on the pivot.
     const c = new THREE.Box3().setFromObject(steerNode).getCenter(new THREE.Vector3())
     steerNode.position.sub(c)
     steer.add(steerNode)
-    norm.add(steerPivot)
   }
+  norm.add(steerPivot)
 
   // --- driver anchor (NOT under the scaled frame: the character rides it) -
   const seat = new THREE.Group()
