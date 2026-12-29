@@ -1,9 +1,20 @@
 /** All tuning in one place — change feel/perf/network without hunting code. */
 import type { VehicleClass } from './vehicle/vehicleTypes'
 
+/** A car-frame box to carve a synthetic door out of the body mesh. */
+export interface DoorCut {
+  x0: number; x1: number
+  y0: number; y1: number
+  z0: number; z1: number
+}
+
 /** One door pivot: its GLB node, the hinge (in the model's raw coords) and how far it swings. */
 export interface DoorDef {
+  /** GLB node name, or null when the door is carved (`cut`). */
   node: string | null
+  /** Carve the door triangles out of the body mesh (models that ship no
+   *  separate door nodes). Box + hinge are in car-frame coords. */
+  cut?: DoorCut
   hinge: { x: number; z: number }
   open: number
 }
@@ -73,12 +84,22 @@ const CHARGER: CarModelDef = {
   },
   seats: [
     { x: 0.39, y: -0.02, z: -0.03, door: 0, driver: true },
-    { x: -0.39, y: -0.02, z: -0.03, door: null },
-    { x: 0.36, y: -0.02, z: -0.95, door: null },
-    { x: -0.36, y: -0.02, z: -0.95, door: null },
+    { x: -0.39, y: -0.02, z: -0.03, door: 1 },
+    { x: 0.36, y: -0.02, z: -0.95, door: 2 },
+    { x: -0.36, y: -0.02, z: -0.95, door: 3 },
   ],
-  // The model only ships the driver's door as a movable node.
-  doors: [{ node: 'door_lf', hinge: { x: 0.85, z: 0.86 }, open: -1.05 }],
+  // The model only ships the driver's door; the other three are carved out of
+  // the body shell (same box as door_lf, mirrored for the right side and
+  // shifted back for the rear pair).
+  doors: [
+    { node: 'door_lf', hinge: { x: 0.85, z: 0.86 }, open: -1.05 },
+    { node: null, cut: { x0: -1.06, x1: -0.62, y0: 0.26, y1: 1.39, z0: -0.42, z1: 0.88 },
+      hinge: { x: -0.85, z: 0.86 }, open: 1.05 },
+    { node: null, cut: { x0: 0.62, x1: 1.06, y0: 0.26, y1: 1.39, z0: -1.28, z1: -0.45 },
+      hinge: { x: 0.85, z: -0.45 }, open: -1.05 },
+    { node: null, cut: { x0: -1.06, x1: -0.62, y0: 0.26, y1: 1.39, z0: -1.28, z1: -0.45 },
+      hinge: { x: -0.85, z: -0.45 }, open: 1.05 },
+  ],
   steer: { x: 0.386, y: 0.903, z: 0.313 },
   steerAxis: [0.001, -0.388, 0.922],
   steerRim: 0.173,
@@ -142,12 +163,19 @@ const GR_SUPRA: CarModelDef = {
     wheels: ['WheelFtL', 'WheelFtR', 'WheelBkL', 'WheelBkR'],
   },
   seats: [
-    { x: 0.37, y: 0.02, z: -0.15, door: null, driver: true },
-    { x: -0.37, y: 0.02, z: -0.15, door: null },
-    { x: 0.32, y: 0.05, z: -0.70, door: null },
-    { x: -0.32, y: 0.05, z: -0.70, door: null },
+    { x: 0.37, y: 0.02, z: -0.15, door: 0, driver: true },
+    { x: -0.37, y: 0.02, z: -0.15, door: 1 },
+    { x: 0.32, y: 0.05, z: -0.70, door: 0 },
+    { x: -0.32, y: 0.05, z: -0.70, door: 1 },
   ],
-  doors: [],
+  // No door nodes in the loft: both doors are carved out of the body shell
+  // (a coupe has one long door per side, shared by the rear seats).
+  doors: [
+    { node: null, cut: { x0: 0.80, x1: 1.19, y0: 0.25, y1: 1.15, z0: -0.90, z1: 0.60 },
+      hinge: { x: 0.95, z: 0.60 }, open: -1.05 },
+    { node: null, cut: { x0: -1.19, x1: -0.80, y0: 0.25, y1: 1.15, z0: -0.90, z1: 0.60 },
+      hinge: { x: -0.95, z: 0.60 }, open: 1.05 },
+  ],
   steer: { x: 0.37, y: 0.9, z: 0.3 },
   steerAxis: [0, -0.388, 0.922],
   steerRim: 0.16,
@@ -173,12 +201,17 @@ const SUPRA_MK4: CarModelDef = {
     wheels: ['Object_19', 'Object_21', 'Object_18', 'Object_20'],
   },
   seats: [
-    { x: 0.34, y: -0.09, z: -0.15, door: null, driver: true },
-    { x: -0.34, y: -0.09, z: -0.15, door: null },
-    { x: 0.28, y: -0.05, z: -0.70, door: null },
-    { x: -0.28, y: -0.05, z: -0.70, door: null },
+    { x: 0.34, y: -0.09, z: -0.15, door: 0, driver: true },
+    { x: -0.34, y: -0.09, z: -0.15, door: 1 },
+    { x: 0.28, y: -0.05, z: -0.70, door: 0 },
+    { x: -0.28, y: -0.05, z: -0.70, door: 1 },
   ],
-  doors: [],
+  doors: [
+    { node: null, cut: { x0: 0.66, x1: 0.98, y0: 0.15, y1: 0.95, z0: -0.90, z1: 0.55 },
+      hinge: { x: 0.80, z: 0.55 }, open: -1.05 },
+    { node: null, cut: { x0: -0.98, x1: -0.66, y0: 0.15, y1: 0.95, z0: -0.90, z1: 0.55 },
+      hinge: { x: -0.80, z: 0.55 }, open: 1.05 },
+  ],
   steer: { x: 0.34, y: 0.62, z: 0.25 },
   steerAxis: [0, -0.388, 0.922],
   steerRim: 0.16,

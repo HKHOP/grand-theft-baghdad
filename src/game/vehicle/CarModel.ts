@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { CONFIG, type CarModelDef } from '../config'
+import { CONFIG, type CarModelDef, type DoorCut } from '../config'
 import chargerUrl from '../assets/car/charger.glb?url'
 import hiluxUrl from '../assets/car/hilux.glb?url'
 import grSupraUrl from '../assets/car/gr_supra.glb?url'
@@ -102,6 +102,73 @@ export function cloneCarLights(root: THREE.Object3D, def: CarModelDef): CarLight
 }
 
 /**
+ * Carve a door out of the body shell: every triangle whose centroid falls in
+ * the car-frame box moves to a new mesh under `out` (pivoted at the hinge),
+ * and is removed from the body mesh. Used by models that ship the whole car
+ * as one mesh and have no separate door node to animate.
+ */
+function carveDoor(norm: THREE.Group, cut: DoorCut, hinge: { x: number; z: number }, out: THREE.Group) {
+  norm.updateMatrixWorld(true)
+  const meshes: THREE.Mesh[] = []
+  norm.traverse((o) => { if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh) })
+  const v = new THREE.Vector3()
+  for (const mesh of meshes) {
+    const geo = mesh.geometry as THREE.BufferGeometry
+    const pos = geo.attributes.position
+    if (!pos) continue
+    const idx = geo.index
+    const count = idx ? idx.count : pos.count
+    const inside: number[] = []
+    const outside: number[] = []
+    for (let i = 0; i + 2 < count; i += 3) {
+      let cx = 0, cy = 0, cz = 0
+      for (let k = 0; k < 3; k++) {
+        const vi = idx ? idx.getX(i + k) : i + k
+        v.fromBufferAttribute(pos, vi).applyMatrix4(mesh.matrixWorld)
+        cx += v.x; cy += v.y; cz += v.z
+      }
+      cx /= 3; cy /= 3; cz /= 3
+      const inBox = cx >= cut.x0 && cx <= cut.x1 && cy >= cut.y0 && cy <= cut.y1 && cz >= cut.z0 && cz <= cut.z1
+      const dst = inBox ? inside : outside
+      if (idx) { for (let k = 0; k < 3; k++) dst.push(idx.getX(i + k)) }
+      else { for (let k = 0; k < 3; k++) dst.push(i + k) }
+    }
+    if (!inside.length) continue
+    // Drop the door triangles from the body…
+    geo.setIndex(outside)
+    // …and build a compact door mesh (only its own vertices, so its bounding
+    // box, culling and shadows cover the door and nothing else).
+    const used = new Map<number, number>()
+    const newIndex: number[] = []
+    for (const vi of inside) {
+      let ni = used.get(vi)
+      if (ni === undefined) { ni = used.size; used.set(vi, ni) }
+      newIndex.push(ni)
+    }
+    const dg = new THREE.BufferGeometry()
+    for (const name of Object.keys(geo.attributes)) {
+      const src = geo.attributes[name] as THREE.BufferAttribute
+      const item = src.itemSize
+      const arr = new (src.array.constructor as { new (n: number): Float32Array | Uint16Array | Uint32Array })(used.size * item)
+      for (const [oldI, newI] of used) {
+        for (let c = 0; c < item; c++) {
+          const val = c === 0 ? src.getX(oldI) : c === 1 ? src.getY(oldI) : c === 2 ? src.getZ(oldI) : src.getW(oldI)
+          arr[newI * item + c] = val
+        }
+      }
+      dg.setAttribute(name, new THREE.BufferAttribute(arr, item))
+    }
+    dg.setIndex(newIndex)
+    dg.applyMatrix4(mesh.matrixWorld)
+    dg.translate(-hinge.x, 0, -hinge.z)
+    const dm = new THREE.Mesh(dg, mesh.material)
+    dm.castShadow = true
+    dm.receiveShadow = true
+    out.add(dm)
+  }
+}
+
+/**
  * Some GLB exports tag every material as a metal (metalness 1). Metals have
  * no diffuse term, so rubber / plastic / leather parts render pitch black.
  * Put those back to being dielectrics — paint, chrome and glass stay metal.
@@ -188,6 +255,14 @@ export function buildCarRig(src: THREE.Object3D, def: CarModelDef): {
   def.doors.forEach((dd, i) => {
     const g = new THREE.Group()
     g.name = `car-door-${i}`
+    if (dd.cut) {
+      // No door node in the model: carve those triangles out of the body shell.
+      carveDoor(norm, dd.cut, dd.hinge, g)
+      g.position.set(dd.hinge.x, 0, dd.hinge.z)
+      tilt.add(g)
+      doors.push(g)
+      return
+    }
     const key = dd.node
     const node = key ? parts[key] ?? src.getObjectByName(key) : null
     if (node) {
