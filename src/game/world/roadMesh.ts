@@ -591,6 +591,21 @@ function triUp(
   else b.tri(px, py, pz, rx, ry, rz, qx, qy, qz, color, 1, 0, 1, 0)
 }
 
+/** Facing edge point of line L at sample si, offset toward the other line. */
+function facingEdge(L: SampleLine, si: number, other: SampleLine, so: number): [number, number] | null {
+  if (si < 0 || si >= L.xs.length) return null
+  const nx = si < L.xs.length - 1 ? si + 1 : si
+  const pv = si > 0 ? si - 1 : si
+  const dx = L.xs[nx] - L.xs[pv], dz = L.zs[nx] - L.zs[pv]
+  const len = Math.hypot(dx, dz)
+  if (len < 1e-4) return null
+  let ex = -dz / len, ez = dx / len
+  // Point the edge offset towards the other road.
+  const dxo = other.xs[so] - L.xs[si], dzo = other.zs[so] - L.zs[si]
+  if (ex * dxo + ez * dzo < 0) { ex = -ex; ez = -ez }
+  return [L.xs[si] + ex * L.hw, L.zs[si] + ez * L.hw]
+}
+
 /**
  * Gore fills: where a road SPLITS off (or merges into) another — a motorway
  * fork, an off-ramp peeling away, a Y junction — the two ways touch at one
@@ -643,19 +658,109 @@ function fillGores(b: MeshBuilder, terrain: Terrain, lines: SampleLine[]) {
 
         const lift = Math.max(A.lift, B.lift) + 0.0004
         const color = A.lift >= B.lift ? A.color : B.color
-        // Facing edge of each road at sample k, or null past the end.
-        const innerEdge = (L: SampleLine, s: number, si: number, other: SampleLine, so: number): [number, number] | null => {
-          if (si < 0 || si >= L.xs.length) return null
-          const nx = si + 0 < L.xs.length - 1 ? si + 1 : si
-          const pv = si > 0 ? si - 1 : si
-          const dx = L.xs[nx] - L.xs[pv], dz = L.zs[nx] - L.zs[pv]
-          const len = Math.hypot(dx, dz)
-          if (len < 1e-4) return null
-          let ex = -dz / len, ez = dx / len
-          // Point the edge offset towards the other road.
-          const dxo = other.xs[so] - L.xs[si], dzo = other.zs[so] - L.zs[si]
-          if (ex * dxo + ez * dzo < 0) { ex = -ex; ez = -ez }
-          return [L.xs[si] + ex * L.hw, L.zs[si] + ez * L.hw]
+
+        let prevA: [number, number] | null = null
+        let prevB: [number, number] | null = null
+        for (let k = 0; k < 26; k++) {
+          const sa = a.si + da * k, sb = c.si + db * k
+          if (sa < 0 || sa >= A.xs.length || sb < 0 || sb >= B.xs.length) break
+          const sep = Math.hypot(A.xs[sa] - B.xs[sb], A.zs[sa] - B.zs[sb])
+          if (k > 0 && sep > MAX_SEP) break
+          const ea = facingEdge(A, sa, B, sb)
+          const eb = facingEdge(B, sb, A, sa)
+          if (!ea || !eb) break
+          if (prevA && prevB) {
+            // Fill the quad between the previous and current facing edges.
+            triUp(b, terrain, prevA[0], prevA[1], prevB[0], prevB[1], eb[0], eb[1], lift, color)
+            triUp(b, terrain, prevA[0], prevA[1], eb[0], eb[1], ea[0], ea[1], lift, color)
+          }
+          prevA = ea
+          prevB = eb
+        }
+      }
+    }
+  }
+}
+
+/** Deck-level triangle with explicit per-point heights, wound up (+Y). */
+function triDeck(
+  b: MeshBuilder,
+  px: number, py: number, pz: number,
+  qx: number, qy: number, qz: number,
+  rx: number, ry: number, rz: number,
+  color: number,
+) {
+  const area = (qx - px) * (rz - pz) - (rx - px) * (qz - pz)
+  if (area <= 0) b.tri(px, py, pz, qx, qy, qz, rx, ry, rz, color, 1, 0, 1, 0)
+  else b.tri(px, py, pz, rx, ry, rz, qx, qy, qz, color, 1, 0, 1, 0)
+}
+
+/**
+ * Bridge gore fills: the deck-level twin of fillGores. Where two bridge
+ * ways fork from a shared node (ramp splitting off a flyover), their deck
+ * quads diverge and leave a wedge of sky between them — visible from
+ * below as a cut through the soffit and from above as a notch in the
+ * deck/parapet line. Walks both lines from the node like fillGores and
+ * fills the strip between their facing edges at each line's own deck
+ * height, wound both ways (deck top + soffit colour) so the hole is
+ * sealed from above and below. Forks whose decks are at very different
+ * heights (a flyover crossing another) are skipped.
+ */
+function fillBridgeGores(b: MeshBuilder, terrain: Terrain, net: RoadNetwork, lines: SampleLine[]) {
+  const CELL = 12
+  const grid = new Map<number, Array<{ li: number; si: number }>>()
+  for (let li = 0; li < lines.length; li++) {
+    const l = lines[li]
+    if (!l.bridge) continue
+    for (let si = 0; si < l.xs.length; si++) {
+      const k = Math.floor(l.xs[si] / CELL) * 100003 + Math.floor(l.zs[si] / CELL)
+      let bucket = grid.get(k)
+      if (!bucket) { bucket = []; grid.set(k, bucket) }
+      bucket.push({ li, si })
+    }
+  }
+  const seen = new Set<string>()
+  const MAX_SEP = 46
+
+  for (const bucket of grid.values()) {
+    for (let i = 0; i < bucket.length; i++) {
+      for (let j = i + 1; j < bucket.length; j++) {
+        const a = bucket[i], c = bucket[j]
+        if (a.li === c.li) continue
+        const A = lines[a.li], B = lines[c.li]
+        const ax = A.xs[a.si], az = A.zs[a.si]
+        const bx = B.xs[c.si], bz = B.zs[c.si]
+        if (Math.hypot(ax - bx, az - bz) > 3.5) continue
+        const key = `${Math.min(a.li, c.li)}:${Math.max(a.li, c.li)}:${Math.round((ax + bx) / 4)}:${Math.round((az + bz) / 4)}`
+        if (seen.has(key)) continue
+        seen.add(key)
+
+        // Same-height fork only (a crossing flyover at another level
+        // legitimately passes over/under without joining the deck).
+        const hA = bridgeHeightAt(net, terrain, A.ri, ax, az)
+        const hB = bridgeHeightAt(net, terrain, B.ri, bx, bz)
+        if (Math.abs(hA - hB) > 3.0) continue
+
+        let bestScore = 0, da = 1, db = 1
+        for (const sa of [1, -1]) {
+          for (const sb of [1, -1]) {
+            const ka = a.si + sa * 3, kb = c.si + sb * 3
+            if (ka < 0 || ka >= A.xs.length || kb < 0 || kb >= B.xs.length) continue
+            const sep = Math.hypot(A.xs[ka] - B.xs[kb], A.zs[ka] - B.zs[kb])
+            if (sep > bestScore) { bestScore = sep; da = sa; db = sb }
+          }
+        }
+        if (bestScore < 6) continue
+
+        const deckAt = (l: SampleLine, x: number, z: number) => bridgeHeightAt(net, terrain, l.ri, x, z)
+        const fillTri = (
+          p: [number, number], py: number,
+          q: [number, number], qy: number,
+          r: [number, number], ry: number,
+        ) => {
+          triDeck(b, p[0], py, p[1], q[0], qy, q[1], r[0], ry, r[1], DECK_COLOR)
+          // Soffit side: same triangle wound down in soffit colour.
+          triDeck(b, p[0], py - DECK_SKIRT, p[1], r[0], ry - DECK_SKIRT, r[1], q[0], qy - DECK_SKIRT, q[1], SOFFIT_COLOR)
         }
 
         let prevA: [number, number] | null = null
@@ -665,13 +770,12 @@ function fillGores(b: MeshBuilder, terrain: Terrain, lines: SampleLine[]) {
           if (sa < 0 || sa >= A.xs.length || sb < 0 || sb >= B.xs.length) break
           const sep = Math.hypot(A.xs[sa] - B.xs[sb], A.zs[sa] - B.zs[sb])
           if (k > 0 && sep > MAX_SEP) break
-          const ea = innerEdge(A, da, sa, B, sb)
-          const eb = innerEdge(B, db, sb, A, sa)
+          const ea = facingEdge(A, sa, B, sb)
+          const eb = facingEdge(B, sb, A, sa)
           if (!ea || !eb) break
           if (prevA && prevB) {
-            // Fill the quad between the previous and current facing edges.
-            triUp(b, terrain, prevA[0], prevA[1], prevB[0], prevB[1], eb[0], eb[1], lift, color)
-            triUp(b, terrain, prevA[0], prevA[1], eb[0], eb[1], ea[0], ea[1], lift, color)
+            fillTri(prevA, deckAt(A, prevA[0], prevA[1]), prevB, deckAt(B, prevB[0], prevB[1]), eb, deckAt(B, eb[0], eb[1]))
+            fillTri(prevA, deckAt(A, prevA[0], prevA[1]), eb, deckAt(B, eb[0], eb[1]), ea, deckAt(A, ea[0], ea[1]))
           }
           prevA = ea
           prevB = eb
@@ -1063,6 +1167,7 @@ export function buildRoadMeshesForChunk(
   }
   for (const j of junctions) drawJunction(b, terrain, j)
   fillGores(b, terrain, lines)
+  fillBridgeGores(b, terrain, net, lines)
 
   if (!b.isEmpty) {
     const mesh = new THREE.Mesh(b.build(), roadMaterial())
