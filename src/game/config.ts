@@ -170,7 +170,7 @@ const SUPRA_MK4: CarModelDef = {
   norm: { rotY: 0, scale: 1, x: 0, y: 0, z: 0.019 },
   parts: {
     body: null, steer: null,
-    wheels: ['Object_21', 'Object_19', 'Object_18', 'Object_20'],
+    wheels: ['Object_19', 'Object_21', 'Object_18', 'Object_20'],
   },
   seats: [
     { x: 0.34, y: -0.09, z: -0.15, door: null, driver: true },

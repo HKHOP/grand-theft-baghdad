@@ -29,7 +29,9 @@ const URLS: Record<string, string> = {
  *    │   │   ├ doorPivot           at the front hinge → rotation.y opens
  *    │   │   └ steerPivot → steerSpin  at the wheel centre, +Z = its axis
  *    │   └ seatAnchor             the driver's rig root is parented HERE
- *    └ wnorm → wheelFL/FR/LR/RR    steer (front) → spin → tyre mesh
+ *    └ tilt → wnorm → wheelFL/FR/LR/RR  steer (front) → spin → tyre mesh
+ *         (wheels hang off `tilt` so they roll and pitch WITH the body —
+ *          on a flipped car they must not stay upright beside it)
  */
 export interface CarLights {
   /** Rear cluster: tail lamps + brake lights (red). */
@@ -231,8 +233,11 @@ export function buildCarRig(src: THREE.Object3D, def: CarModelDef): {
   // --- wheels ------------------------------------------------------------
   const wheels: CarRig['wheels'] = []
   if (P.wheels) {
+    // Wheels ride the BODY frame (`tilt`), not the world frame (`root`):
+    // otherwise a car that rolls over keeps its wheels upright next to the
+    // flipped shell and they look like they are floating off it.
     const wnorm = normGroup(def, 'car-wnorm')
-    root.add(wnorm)
+    tilt.add(wnorm)
     P.wheels.forEach((name, i) => {
       const mesh = parts[name]
       if (!mesh) return

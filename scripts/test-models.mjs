@@ -95,6 +95,10 @@ for (const [name, def] of models) {
     const wb = frontZ - rearZ
     console.log(`       wheels: wheelbase ${fmt(wb)} m, track ${fmt(track)} m, front z ${fmt(frontZ)}, rear z ${fmt(rearZ)}, radius ${fmt(rig.wheels[0].rest)}`)
     check('front wheels are in front (+Z) of the rear ones', frontZ > rearZ + 1.4, `wb ${fmt(wb)} m`)
+    // Rig order is [FL, FR, RL, RR] with +X = left.
+    check('wheels are ordered left/right correctly (FL on +X)',
+      centres[0].x > 0 && centres[1].x < 0 && centres[2].x > 0 && centres[3].x < 0,
+      `x ${centres.map((c) => fmt(c.x, 1)).join(', ')}`)
     check('wheelbase / track are road-car sane', wb > 2.2 && wb < 3.9 && track > 1.2 && track < 2.1,
       `${fmt(wb)} / ${fmt(track)}`)
     // pivot at the tyre centre (compare in world space: some models carry a
@@ -119,6 +123,19 @@ for (const [name, def] of models) {
     const p = car.p
     check('physics body uses the model\'s wheelbase', Math.abs(p.wheelStates[0].geom.lz * 2 - wb) < 0.2,
       `body ${fmt(Math.abs(p.wheelStates[0].geom.lz) * 2)} vs model ${fmt(wb)}`)
+  }
+
+  // --- wheels follow the body when it rolls over ---------------------------
+  {
+    const wp = (o) => o.getWorldPosition(new THREE.Vector3())
+    const restY = wp(rig.wheels[0].pivot).y
+    rig.tilt.rotation.z = Math.PI / 2
+    rig.root.updateMatrixWorld(true)
+    const rolledY = wp(rig.wheels[0].pivot).y
+    rig.tilt.rotation.z = 0
+    rig.root.updateMatrixWorld(true)
+    check('wheels roll with the body (no floating tyres when flipped)',
+      rolledY > restY + 0.3, `wheel y ${fmt(restY)} → ${fmt(rolledY)} when rolled 90°`)
   }
 
   // --- doors ---------------------------------------------------------------
