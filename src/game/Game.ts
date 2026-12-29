@@ -58,7 +58,7 @@ export function createGame(
   container.appendChild(renderer.domElement)
 
   const scene = new THREE.Scene()
-  const camera = new THREE.PerspectiveCamera(60, container.clientWidth / container.clientHeight, 0.1, 2400)
+  const camera = new THREE.PerspectiveCamera(60, container.clientWidth / container.clientHeight, 0.25, 2400) // near 0.25 (was 0.1): depth precision at range, stops shoreline z-fighting shimmer
   const world = buildWorld(scene, { shadows: quality !== 'performance', quality })
   const { colliders, map } = world
   const ground = world.ground

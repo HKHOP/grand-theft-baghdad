@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { CONFIG } from '../config'
 
 export interface CharacterRig {
   group: THREE.Group // origin at the FEET
@@ -42,7 +43,8 @@ function ball(r: number, material: THREE.Material, sx = 1, sy = 1, sz = 1) {
 }
 
 /**
- * Code-built humanoid, ~1.86 m. Tapered limbs, real spine/neck/head
+ * Code-built humanoid, ~1.86 m before the bodyScale bake below
+ * (~1.26 m in game — see CONFIG.player.bodyScale). Tapered limbs, real spine/neck/head
  * pivots, joint caps, hands/feet/ears/hair — built so animation can
  * lean, twist, crouch and look around like a person, not a swapped
  * box. Plain flat materials for now; the PBR pass later swaps the
@@ -171,6 +173,19 @@ export function buildCharacter(shirtColor = 0x2e7d6b): CharacterRig {
 
   const aL = makeArm(-1), aR = makeArm(1)
   const lL = makeLeg(-1), lR = makeLeg(1)
+
+  // Bake CONFIG.player.bodyScale into the rig: every joint position and
+  // every mesh extends in scaled metres, so the animation math in
+  // Character.ts (which mixes rig-local lengths with world ground heights)
+  // stays consistent in the scaled space. Scaling the root group instead
+  // would desync those calculations. See config.ts for why 0.68.
+  const S = CONFIG.player.bodyScale
+  if (S !== 1) {
+    group.traverse((o) => {
+      o.position.multiplyScalar(S)
+      if (o instanceof THREE.Mesh) o.geometry.scale(S, S, S)
+    })
+  }
 
   return {
     group, hips, spine, torso: spine, neck, head, chest,

@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { CONFIG } from '../config'
 import type { CharacterRig } from './buildCharacter'
 import type { BoxCollider } from '../world/types'
 
@@ -25,19 +26,20 @@ export function buildBodySegments(rig: CharacterRig): BodySegment[] {
     [J(shoulder, 'x'), J(shoulder, 'z'), J(fore, 'x')]
   const legJoints = (hip: THREE.Object3D, shin: THREE.Object3D): JointRef[] =>
     [J(hip, 'x'), J(hip, 'z'), J(shin, 'x')]
+  const BS = CONFIG.player.bodyScale // radii are world units; rig is baked at bodyScale
   return [
     // Radii match the actual limb meshes (+~0.01) — fatter than the
     // mesh means arms can never hang beside a wall without "penetrating".
-    { a: rig.hips, b: rig.chest, r: 0.25, core: true, joints: [] },
-    { a: rig.chest, b: rig.head, r: 0.18, core: true, joints: [] },
-    { a: rig.legL, b: rig.shinL, r: 0.11, core: false, joints: legJoints(rig.legL, rig.shinL) },
-    { a: rig.shinL, b: rig.footL, r: 0.08, core: false, joints: legJoints(rig.legL, rig.shinL) },
-    { a: rig.legR, b: rig.shinR, r: 0.11, core: false, joints: legJoints(rig.legR, rig.shinR) },
-    { a: rig.shinR, b: rig.footR, r: 0.08, core: false, joints: legJoints(rig.legR, rig.shinR) },
-    { a: rig.armL, b: rig.foreL, r: 0.07, core: false, joints: armJoints(rig.armL, rig.foreL) },
-    { a: rig.foreL, b: rig.handL, r: 0.065, core: false, joints: armJoints(rig.armL, rig.foreL) },
-    { a: rig.armR, b: rig.foreR, r: 0.07, core: false, joints: armJoints(rig.armR, rig.foreR) },
-    { a: rig.foreR, b: rig.handR, r: 0.065, core: false, joints: armJoints(rig.armR, rig.foreR) },
+    { a: rig.hips, b: rig.chest, r: 0.25 * BS, core: true, joints: [] },
+    { a: rig.chest, b: rig.head, r: 0.18 * BS, core: true, joints: [] },
+    { a: rig.legL, b: rig.shinL, r: 0.11 * BS, core: false, joints: legJoints(rig.legL, rig.shinL) },
+    { a: rig.shinL, b: rig.footL, r: 0.08 * BS, core: false, joints: legJoints(rig.legL, rig.shinL) },
+    { a: rig.legR, b: rig.shinR, r: 0.11 * BS, core: false, joints: legJoints(rig.legR, rig.shinR) },
+    { a: rig.shinR, b: rig.footR, r: 0.08 * BS, core: false, joints: legJoints(rig.legR, rig.shinR) },
+    { a: rig.armL, b: rig.foreL, r: 0.07 * BS, core: false, joints: armJoints(rig.armL, rig.foreL) },
+    { a: rig.foreL, b: rig.handL, r: 0.065 * BS, core: false, joints: armJoints(rig.armL, rig.foreL) },
+    { a: rig.armR, b: rig.foreR, r: 0.07 * BS, core: false, joints: armJoints(rig.armR, rig.foreR) },
+    { a: rig.foreR, b: rig.handR, r: 0.065 * BS, core: false, joints: armJoints(rig.armR, rig.foreR) },
   ]
 }
 

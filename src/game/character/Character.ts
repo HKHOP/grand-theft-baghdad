@@ -13,7 +13,9 @@ export interface NetworkPose {
 const P = CONFIG.player
 const V = CONFIG.world.bound
 const STEP = 0.7 // max ledge/step height walked up automatically (0.6 m platforms included)
-const HIP_Y = 0.96
+/** Body scale (see config): every anatomical length below is ×BS to match the baked rig. */
+const BS = CONFIG.player.bodyScale
+const HIP_Y = 0.96 * BS
 
 /** A sphere collider glued to a rig node (pelvis, chest, head, feet…). */
 interface BodyPart {
@@ -161,15 +163,15 @@ export class Character {
     const r = this.rig
     const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z)
     this.parts = [
-      { obj: r.hips, off: V3(0, -0.02, 0), r: 0.24, auth: 1, core: true },
-      { obj: r.chest, off: V3(0, 0, 0), r: 0.26, auth: 1, core: true },
-      { obj: r.head, off: V3(0, 0.16, 0), r: 0.16, auth: 1, core: true },
-      { obj: r.shinL, off: V3(0, -0.2, 0), r: 0.12, auth: 0.55, core: false },
-      { obj: r.shinR, off: V3(0, -0.2, 0), r: 0.12, auth: 0.55, core: false },
-      { obj: r.footL, off: V3(0, 0, 0), r: 0.15, auth: 0.55, core: false },
-      { obj: r.footR, off: V3(0, 0, 0), r: 0.15, auth: 0.55, core: false },
-      { obj: r.handL, off: V3(0, 0, 0), r: 0.09, auth: 0.4, core: false },
-      { obj: r.handR, off: V3(0, 0, 0), r: 0.09, auth: 0.4, core: false },
+      { obj: r.hips, off: V3(0, -0.02 * BS, 0), r: 0.24 * BS, auth: 1, core: true },
+      { obj: r.chest, off: V3(0, 0, 0), r: 0.26 * BS, auth: 1, core: true },
+      { obj: r.head, off: V3(0, 0.16 * BS, 0), r: 0.16 * BS, auth: 1, core: true },
+      { obj: r.shinL, off: V3(0, -0.2 * BS, 0), r: 0.12 * BS, auth: 0.55, core: false },
+      { obj: r.shinR, off: V3(0, -0.2 * BS, 0), r: 0.12 * BS, auth: 0.55, core: false },
+      { obj: r.footL, off: V3(0, 0, 0), r: 0.15 * BS, auth: 0.55, core: false },
+      { obj: r.footR, off: V3(0, 0, 0), r: 0.15 * BS, auth: 0.55, core: false },
+      { obj: r.handL, off: V3(0, 0, 0), r: 0.09 * BS, auth: 0.4, core: false },
+      { obj: r.handR, off: V3(0, 0, 0), r: 0.09 * BS, auth: 0.4, core: false },
     ]
   }
 
@@ -931,7 +933,7 @@ export class Character {
     }
     const stWalk = 0.62, stRun = 0.26 // stance fraction of the cycle (rest = swing / flight)
     const st = stWalk + (stRun - stWalk) * gaitB
-    const walkStride = 1.18, runStride = 2.70
+    const walkStride = 1.18 * BS, runStride = 2.70 * BS
     const strideFull = walkStride + (runStride - walkStride) * gaitB
     // Shorter steps at low speed (stride shrinks and the cycle slows
     // smoothly to zero); at full pace the stride is the nominal length.
@@ -980,9 +982,9 @@ export class Character {
     // on the ground — the foot rocker.
     const rockerY = (pitch: number) => {
       const c = Math.cos(pitch), s = Math.sin(pitch)
-      return 0.0375 * c + (s >= 0 ? 0.185 * s : 0.085 * -s)
+      return (0.0375 * c + (s >= 0 ? 0.185 * s : 0.085 * -s)) * BS
     }
-    const L1 = 0.46, L2 = 0.405, LMAX = 0.861
+    const L1 = 0.46 * BS, L2 = 0.405 * BS, LMAX = 0.861 * BS
     // Foot placement: a walk lands with the foot well ahead of the body,
     // a run lands closer under it; the stance sweep is shared.
     const frontFrac = 0.5 + (0.40 - 0.5) * gaitB
@@ -990,7 +992,7 @@ export class Character {
     const zBack = zFront - sweep
     const yStrike = rockerY(rollVal(0))
     const yToeOff = rockerY(rollVal(st))
-    const liftH = 0.045 + 0.20 * gaitB
+    const liftH = (0.045 + 0.20 * gaitB) * BS
     // Ankle target (forward offset z, height y above root) + sole pitch.
     const footPlan = (p: number): { z: number; y: number; pitch: number } => {
       const pitch = rollVal(p)
@@ -1050,8 +1052,8 @@ export class Character {
     // Amplitude and phase blend with gaitB, and the whole thing fades
     // out with mb so standing still has no bob. The leg-reach limit stays
     // as a safety clamp only (never binds in the normal range).
-    const hipsBase = HIP_Y - 0.008 - landEnv * 0.17 - crouchDip * 0.13 + breath * 0.008 * (1 - mb)
-    const BOB_WALK = 0.038, BOB_RUN = 0.075
+    const hipsBase = HIP_Y - 0.008 * BS - landEnv * 0.17 * BS - crouchDip * 0.13 * BS + breath * 0.008 * BS * (1 - mb)
+    const BOB_WALK = 0.038 * BS, BOB_RUN = 0.075 * BS
     // Run lows land just after foot-strike (not at mid-stance) so the knee
     // never passes near full extension while the hip is still dropping.
     const bobPhase = 0.06 + (0.10 - 0.06) * gaitB
@@ -1062,19 +1064,19 @@ export class Character {
     if (grounded) {
       for (const plan of [planL, planR]) {
         const hz = Math.sqrt(Math.max(LMAX * LMAX - plan.z * plan.z, 0.0004))
-        hipLimit = Math.min(hipLimit, plan.y + 0.06 + hz)
+        hipLimit = Math.min(hipLimit, plan.y + 0.06 * BS + hz)
       }
     }
     const hipY = hipsWanted - Math.max(0, hipsWanted - hipLimit) * mb
     r.hips.position.y = hipY
     r.hips.position.x = grounded
-      ? Math.sin(TAU * pL) * (0.020 - 0.006 * gaitB) * mb + Math.sin(t * 0.45) * 0.02 * (1 - mb)
+      ? (Math.sin(TAU * pL) * (0.020 - 0.006 * gaitB) * mb + Math.sin(t * 0.45) * 0.02 * (1 - mb)) * BS
       : 0
 
     // --- Limbs: idle ↔ gait blended by mb, then blended into air pose ---
     // (never branch-switch poses directly — that's what made stops snap)
     const mix = (idle: number, gait: number) => idle + (gait - idle) * mb
-    const hipJointY = hipY - 0.06
+    const hipJointY = hipY - 0.06 * BS
     const [ikThL, ikKnL] = solveLeg(planL.z, planL.y, hipJointY)
     const [ikThR, ikKnR] = solveLeg(planR.z, planR.y, hipJointY)
     const gLegL = mix(0.05, ikThL), gLegR = mix(-0.05, ikThR)
@@ -1120,7 +1122,7 @@ export class Character {
       // up before the foot reaches the riser; planted legs sample under
       // the foot only. Swing phase: left leg swings while cos(phase)<0.
       const footTarget = (side: number, leg: number, shin: number, lookahead: number) => {
-        const fwd = -(Math.sin(leg) * 0.46 + Math.sin(leg + shin) * 0.46)
+        const fwd = -(Math.sin(leg) * 0.46 + Math.sin(leg + shin) * 0.46) * BS
         const footX = pos.x + fx * fwd + rx * side
         const footZ = pos.z + fz * fwd + rz * side
         const footG = this.supportHeightAt(footX, footZ, pos.y)
@@ -1147,12 +1149,12 @@ export class Character {
       // starts lifting the knee before the foot meets the next riser.
       // Lookahead only while the leg is actually in swing (0 during
       // stance), peaking mid-swing when the foot travels forward.
-      const lookDist = 0.45
+      const lookDist = 0.45 * BS
       const swingW = (p: number) => p < st ? 0 : Math.sin(Math.PI * (p - st) / (1 - st))
       const wL = clamp(swingW(pL) * 1.4, 0, 1)
       const wR = clamp(swingW(pR) * 1.4, 0, 1)
-      this.footDiffL = smoothDiff(this.footDiffL, footTarget(-0.12, legLx, shinLx, lookDist * wL))
-      this.footDiffR = smoothDiff(this.footDiffR, footTarget(0.12, legRx, shinRx, lookDist * wR))
+      this.footDiffL = smoothDiff(this.footDiffL, footTarget(-0.12 * BS, legLx, shinLx, lookDist * wL))
+      this.footDiffR = smoothDiff(this.footDiffR, footTarget(0.12 * BS, legRx, shinRx, lookDist * wR))
       // Asymmetric, clamped adjustments: lifting onto a higher tread may
       // flex hard, but a trailing foot below must never hyperextend the
       // hip backward (the old symmetric gain kicked legs out behind).
@@ -1176,10 +1178,10 @@ export class Character {
     // sagittal IK that raises the foot by the smoothed clearance lift
     // while keeping its forward reach (high-knee step up, no push).
     {
-      const L1 = 0.46, L2 = 0.405
+      const L1 = 0.46 * BS, L2 = 0.405 * BS
       const fx2 = Math.sin(this.yaw), fz2 = Math.cos(this.yaw)
       const rx2 = Math.cos(this.yaw), rz2 = -Math.sin(this.yaw)
-      const hipLocalY = r.hips.position.y - 0.06
+      const hipLocalY = r.hips.position.y - 0.06 * BS
       const footInfo = (sideX: number, leg: number, shin: number) => {
         const ls = leg + shin
         const zL = -L1 * Math.sin(leg) - L2 * Math.sin(ls) + 0.05 * Math.cos(ls)
@@ -1192,7 +1194,7 @@ export class Character {
         const f = footInfo(sideX, leg, shin)
         // Probe ahead of the swinging foot so the lift starts BEFORE the
         // riser (planted feet have swing≈0 and only check underfoot).
-        const la = 0.35 * swing
+        const la = 0.35 * BS * swing
         const g0 = this.supportHeightAt(f.x, f.z, pos.y)
         const g1 = la > 0.02 ? this.supportHeightAt(f.x + fx2 * la, f.z + fz2 * la, pos.y) : g0
         const g = Math.max(g0, g1)
@@ -1224,8 +1226,8 @@ export class Character {
       const swingLift = (p: number) => p < st ? 0 : Math.sin(Math.PI * (p - st) / (1 - st))
       const swL = swingLift(pL) * mb
       const swR = swingLift(pR) * mb
-      const tgtL = liftTarget(-0.115, legLx, shinLx, swL)
-      const tgtR = liftTarget(0.115, legRx, shinRx, swR)
+      const tgtL = liftTarget(-0.115 * BS, legLx, shinLx, swL)
+      const tgtR = liftTarget(0.115 * BS, legRx, shinRx, swR)
       this.footLiftL += (tgtL - this.footLiftL) * damp(dt, tgtL > this.footLiftL ? 30 : 16)
       this.footLiftR += (tgtR - this.footLiftR) * damp(dt, tgtR > this.footLiftR ? 30 : 16)
       const solveLift = (leg: number, shin: number, lift: number): [number, number] => {
@@ -1513,18 +1515,18 @@ export class Character {
       // runs) the ankle is free to roll through heel-strike -> toe-off.
       const surfFlat = (sideX: number, leg: number, shin: number) => {
         const ls = leg + shin
-        const zL = -0.46 * Math.sin(leg) - 0.405 * Math.sin(ls)
-        const fy = pos.y + r.hips.position.y - 0.06 - 0.46 * Math.cos(leg) - 0.405 * Math.cos(ls)
+        const zL = (-0.46 * Math.sin(leg) - 0.405 * Math.sin(ls)) * BS
+        const fy = pos.y + r.hips.position.y - 0.06 * BS - (0.46 * Math.cos(leg) + 0.405 * Math.cos(ls)) * BS
         const hx = r.hips.position.x + sideX
         const fxp = pos.x + fx2 * zL + rx2 * hx
         const fzp = pos.z + fz2 * zL + rz2 * hx
         const g = this.supportHeightAt(fxp, fzp, pos.y)
-        const h = fy - 0.0375 - g
+        const h = fy - 0.0375 * BS - g
         const t = clamp((h - 0.02) / 0.06, 0, 1)
         const air = 1 - t * t * (3 - 2 * t)
         // Is this foot on/near a step (stair tread, platform rim)?
         // Probe 0.45 m out so a foot mid-tread still sees the next riser.
-        const d = 0.45
+        const d = 0.45 * BS
         const spread = Math.max(
           Math.abs(this.supportHeightAt(fxp + d, fzp, pos.y) - g),
           Math.abs(this.supportHeightAt(fxp - d, fzp, pos.y) - g),
@@ -1550,8 +1552,8 @@ export class Character {
       // blend from a recent landing (otherwise the sole stayed tilted).
       const preL = relL + (airL - relL) * this.airBlend
       const preR = relR + (airR - relR) * this.airBlend
-      const fbL = surfFlat(-0.115, legLx, shinLx)
-      const fbR = surfFlat(0.115, legRx, shinRx)
+      const fbL = surfFlat(-0.115 * BS, legLx, shinLx)
+      const fbR = surfFlat(0.115 * BS, legRx, shinRx)
       const tgtL = preL + (clamp(flatL, -1.25, 1.25) - preL) * fbL
       const tgtR = preR + (clamp(flatR, -1.25, 1.25) - preR) * fbR
       // Rate-cap only the ankle's own step (24 rad/s > the 20 rad/s leg

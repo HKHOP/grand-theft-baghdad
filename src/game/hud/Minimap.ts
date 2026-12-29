@@ -130,22 +130,50 @@ export class Minimap {
     {
       const terrain = this.map.terrain
       if (terrain) {
-        const N = 26
+        // Water shoreline by marching squares: sample the heightfield on a
+        // fine node grid and clip each cell's triangles against h<=0 with
+        // the zero-crossing interpolated along every edge. The old code
+        // painted whole 15 m cells from their centre sample, which made
+        // the bank a hard staircase. Interpolated crossings put the edge
+        // where the ground actually meets the water, at any radar heading.
+        const N = 64
         const cell = (2 * R + 160) / N
         const x0 = px - R - 80, z0 = pz - R - 80
+        const heights = new Float32Array((N + 1) * (N + 1))
+        for (let j = 0; j <= N; j++) {
+          for (let i = 0; i <= N; i++) {
+            heights[j * (N + 1) + i] = mapHeightAt(x0 + i * cell, z0 + j * cell)
+          }
+        }
+        const at = (i: number, j: number): [number, number, number] =>
+          [x0 + i * cell, z0 + j * cell, heights[j * (N + 1) + i]]
+        // Clip a triangle (world x,z,h triples) to the wet side h<0.
+        const clipWet = (pts: Array<[number, number, number]>): Array<[number, number]> => {
+          const out: Array<[number, number]> = []
+          for (let i = 0; i < pts.length; i++) {
+            const cur = pts[i], nxt = pts[(i + 1) % pts.length]
+            const curIn = cur[2] < 0, nxtIn = nxt[2] < 0
+            if (curIn) out.push([cur[0], cur[1]])
+            if (curIn !== nxtIn) {
+              const t = cur[2] / (cur[2] - nxt[2])
+              out.push([cur[0] + (nxt[0] - cur[0]) * t, cur[1] + (nxt[1] - cur[1]) * t])
+            }
+          }
+          return out
+        }
         ctx.beginPath()
         let painted = false
         for (let j = 0; j < N; j++) {
-          const zz = z0 + (j + 0.5) * cell
           for (let i = 0; i < N; i++) {
-            const xx = x0 + (i + 0.5) * cell
-            if (mapHeightAt(xx, zz) >= 0) continue
-            const ax = sx(xx, zz), ay = sy(xx, zz)
-            const bx = sx(xx + cell, zz), by = sy(xx + cell, zz)
-            const cxp = sx(xx, zz + cell), cyp = sy(xx, zz + cell)
-            ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.lineTo(cxp, cyp); ctx.lineTo(ax + (cxp - bx), ay + (cyp - by))
-            ctx.closePath()
-            painted = true
+            const a = at(i, j), b = at(i + 1, j), c = at(i, j + 1), d = at(i + 1, j + 1)
+            if (a[2] >= 0 && b[2] >= 0 && c[2] >= 0 && d[2] >= 0) continue
+            for (const poly of [clipWet([a, b, d]), clipWet([a, d, c])]) {
+              if (poly.length < 3) continue
+              ctx.moveTo(sx(poly[0][0], poly[0][1]), sy(poly[0][0], poly[0][1]))
+              for (let k = 1; k < poly.length; k++) ctx.lineTo(sx(poly[k][0], poly[k][1]), sy(poly[k][0], poly[k][1]))
+              ctx.closePath()
+              painted = true
+            }
           }
         }
         if (painted) {

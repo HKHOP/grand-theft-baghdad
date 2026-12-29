@@ -1,5 +1,7 @@
 import * as THREE from 'three'
+import { CONFIG } from '../config'
 import { MeshBuilder } from './geometry'
+import { smoothstep } from './random'
 import { ROAD_STYLES, type RoadNetwork, type RoadRecord, type RoadStyle } from './RoadNetwork'
 import type { Terrain } from './terrain'
 import type { BoxCollider } from './types'
@@ -58,43 +60,202 @@ function groundY(terrain: Terrain, x: number, z: number, lift: number): number {
   return terrain.meshHeightAt(x, z) + lift
 }
 
-/** Length of the approach ramp rising from the ground to the deck (m). */
-const RAMP = 26
 /** Clearance a bridge over another road keeps above the ground (m). */
 const OVERPASS_CLEARANCE = 5.2
 
 /**
- * Height of a bridge's mid-span deck.
- *
- * Over water (the Tigris channel dips below the banks) the deck just clears
- * the banks; over land — an overpass — it has to clear the carriageway it
- * crosses, so it sits OVERPASS_CLEARANCE above the ground.
+ * Bridge spans are chained across OSM way joints. A river crossing or an
+ * overpass is usually split into several consecutive bridge=yes ways (one
+ * per carriageway pair / node), and the old per-way profile ramped DOWN to
+ * the terrain at every way end — so decks dipped to the ground (or into
+ * the river) at each split joint and floated wherever a way ended mid-span.
+ * Chaining ways that share an endpoint into one span gives a single deck
+ * height with ramps only at the true abutments (the chain ends), where the
+ * bridge meets its ground-level approach roads.
  */
-export function bridgeDeckY(net: RoadNetwork, terrain: Terrain, ri: number): number {
+interface ChainInfo {
+  deckY: number
+  totalLen: number
+  ramp: number
+  /** Distance along the chain to this way's chain-start point. */
+  startDist: number
+  /** True when the chain traverses this way opposite its stored order. */
+  reverse: boolean
+  wayLen: number
+}
+
+const adjCache = new WeakMap<RoadNetwork, Map<string, number[]>>()
+const chainCache = new WeakMap<RoadNetwork, WeakMap<Terrain, Map<number, ChainInfo>>>()
+
+function endpointAdjacency(net: RoadNetwork): Map<string, number[]> {
+  let adj = adjCache.get(net)
+  if (adj) return adj
+  adj = new Map()
+  for (let ri = 0; ri < net.roads.length; ri++) {
+    const r = net.roads[ri]
+    if (!r.bridge) continue
+    for (const pi of [r.start, r.start + r.count - 1]) {
+      const key = `${net.x(pi)},${net.z(pi)}`
+      let bucket = adj.get(key)
+      if (!bucket) { bucket = []; adj.set(key, bucket) }
+      bucket.push(ri)
+    }
+  }
+  adjCache.set(net, adj)
+  return adj
+}
+
+function wayLength(net: RoadNetwork, ri: number): number {
   const r = net.roads[ri]
-  const a = r.start
-  const b = r.start + r.count - 1
-  const ha = terrain.meshHeightAt(net.x(a), net.z(a))
-  const hb = terrain.meshHeightAt(net.x(b), net.z(b))
+  let len = 0
+  for (let i = r.start; i < r.start + r.count - 1; i++) {
+    len += Math.hypot(net.x(i + 1) - net.x(i), net.z(i + 1) - net.z(i))
+  }
+  return len
+}
+
+/** Chain-ordered members of the span containing road `ri0`, plus deck data. */
+function buildChain(net: RoadNetwork, terrain: Terrain, ri0: number): Map<number, ChainInfo> {
+  const adj = endpointAdjacency(net)
+  const chain: Array<{ ri: number; reverse: boolean }> = [{ ri: ri0, reverse: false }]
+  const visited = new Set<number>([ri0])
+
+  // Direction of travel at a chain end (unit), for straightest continuation.
+  const endDir = (m: { ri: number; reverse: boolean }, atChainEnd: boolean): [number, number] => {
+    const r = net.roads[m.ri]
+    const s = r.start
+    // Index of the endpoint we are leaving, and the index just inside it.
+    const endI = atChainEnd ? (m.reverse ? s : s + r.count - 1) : (m.reverse ? s + r.count - 1 : s)
+    const inI = atChainEnd ? (m.reverse ? s + 1 : s + r.count - 2) : (m.reverse ? s + r.count - 2 : s + 1)
+    const dx = net.x(endI) - net.x(inI), dz = net.z(endI) - net.z(inI)
+    const l = Math.hypot(dx, dz) || 1
+    return [dx / l, dz / l]
+  }
+  const endPoint = (m: { ri: number; reverse: boolean }, atChainEnd: boolean): [number, number] => {
+    const r = net.roads[m.ri]
+    const i = atChainEnd ? (m.reverse ? r.start : r.start + r.count - 1) : (m.reverse ? r.start + r.count - 1 : r.start)
+    return [net.x(i), net.z(i)]
+  }
+
+  // Next bridge way sharing the endpoint [x,z], straightest continuation.
+  const pickNext = (
+    x: number, z: number, dirX: number, dirZ: number, backward: boolean,
+  ): { ri: number; reverse: boolean } | null => {
+    const bucket = adj.get(`${x},${z}`)
+    if (!bucket) return null
+    let best: { ri: number; reverse: boolean } | null = null
+    let bestScore = -Infinity
+    for (const cand of bucket) {
+      if (visited.has(cand)) continue
+      const r = net.roads[cand]
+      const atStart = net.x(r.start) === x && net.z(r.start) === z
+      // The way we leave this shared node, in chain travel direction.
+      const inI = atStart ? r.start + 1 : r.start + r.count - 2
+      const outI = atStart ? r.start : r.start + r.count - 1
+      let dx = net.x(outI) - net.x(inI), dz = net.z(outI) - net.z(inI)
+      const l = Math.hypot(dx, dz) || 1
+      dx /= l; dz /= l
+      if (backward) { dx = -dx; dz = -dz } // score against reverse travel
+      const score = dx * dirX + dz * dirZ
+      if (score > bestScore) {
+        bestScore = score
+        // Forward extension traverses from the shared node onward; a
+        // backward prepend ends at the shared node.
+        const reverse = backward ? atStart : !atStart
+        best = { ri: cand, reverse }
+      }
+    }
+    return best
+  }
+
+  // Extend forward from ri0's end.
+  while (chain.length < 64) {
+    const last = chain[chain.length - 1]
+    const [ex, ez] = endPoint(last, true)
+    const [dx, dz] = endDir(last, true)
+    const next = pickNext(ex, ez, dx, dz, false)
+    if (!next) break
+    visited.add(next.ri)
+    chain.push(next)
+  }
+  // Extend backward from ri0's start (travel direction reversed).
+  while (chain.length < 64) {
+    const first = chain[0]
+    const [sx, sz] = endPoint(first, false)
+    const [dx, dz] = endDir(first, false)
+    const prev = pickNext(sx, sz, -dx, -dz, true)
+    if (!prev) break
+    visited.add(prev.ri)
+    chain.unshift(prev)
+  }
+
+  // Deck height from the chain's two abutment grounds and its lowest point.
+  // Over water (channel dips below the banks) the deck just clears the
+  // banks; over land — an overpass — it sits OVERPASS_CLEARANCE above.
+  const [ax, az] = endPoint(chain[0], false)
+  const [bx, bz] = endPoint(chain[chain.length - 1], true)
+  const ha = terrain.meshHeightAt(ax, az)
+  const hb = terrain.meshHeightAt(bx, bz)
   const bank = Math.max(ha, hb, 0.5)
   let low = Infinity
-  for (let i = a + 1; i < b; i++) {
-    const h = terrain.meshHeightAt(net.x(i), net.z(i))
-    if (h < low) low = h
+  for (const m of chain) {
+    const r = net.roads[m.ri]
+    for (let i = r.start; i < r.start + r.count - 1; i++) {
+      const x0 = net.x(i), z0 = net.z(i), x1 = net.x(i + 1), z1 = net.z(i + 1)
+      const segLen = Math.hypot(x1 - x0, z1 - z0)
+      const steps = Math.max(1, Math.ceil(segLen / 10))
+      for (let k = 0; k <= steps; k++) {
+        const h = terrain.meshHeightAt(x0 + ((x1 - x0) * k) / steps, z0 + ((z1 - z0) * k) / steps)
+        if (h < low) low = h
+      }
+    }
   }
   const spansWater = bank - low > 1.5
-  return bank + (spansWater ? 0.7 : OVERPASS_CLEARANCE)
+  const deckY = bank + (spansWater ? 0.7 : OVERPASS_CLEARANCE)
+
+  let totalLen = 0
+  const lens = chain.map((m) => { const l = wayLength(net, m.ri); totalLen += l; return l })
+  const ramp = Math.min(45, Math.max(2.5, totalLen * 0.3))
+  const out = new Map<number, ChainInfo>()
+  let acc = 0
+  for (let i = 0; i < chain.length; i++) {
+    out.set(chain[i].ri, { deckY, totalLen, ramp, startDist: acc, reverse: chain[i].reverse, wayLen: lens[i] })
+    acc += lens[i]
+  }
+  return out
+}
+
+function chainInfo(net: RoadNetwork, terrain: Terrain, ri: number): ChainInfo {
+  // Defensive: only bridge ways belong to chains. (Callers filter, but a
+  // stray non-bridge query must not poison the cache for real members.)
+  if (!net.roads[ri]?.bridge) return { deckY: 0, totalLen: 0, ramp: 1, startDist: 0, reverse: false, wayLen: 0 }
+  let byTerrain = chainCache.get(net)
+  if (!byTerrain) { byTerrain = new WeakMap(); chainCache.set(net, byTerrain) }
+  let byRoad = byTerrain.get(terrain)
+  if (!byRoad) { byRoad = new Map(); byTerrain.set(terrain, byRoad) }
+  let info = byRoad.get(ri)
+  if (!info) {
+    for (const [mri, minfo] of buildChain(net, terrain, ri)) byRoad.set(mri, minfo)
+    info = byRoad.get(ri)!
+  }
+  return info
+}
+
+/** Height of a bridge chain's mid-span deck (see buildChain). */
+export function bridgeDeckY(net: RoadNetwork, terrain: Terrain, ri: number): number {
+  return chainInfo(net, terrain, ri).deckY
 }
 
 /**
- * Deck height at a point on a bridge span: ramps up from the ground over the
- * first/last RAMP metres so the deck meets the road on both abutments.
- * Shared with the physics (World.ground), so feet follow the slope.
+ * Deck height at a point on a bridge span: flat at deckY across the span,
+ * ramping down to the ground only at the chain's abutment ends. Shared
+ * with the physics (World.ground), so feet follow the slope.
  */
 export function bridgeHeightAt(net: RoadNetwork, terrain: Terrain, ri: number, x: number, z: number): number {
+  const info = chainInfo(net, terrain, ri)
   const r = net.roads[ri]
   const s = r.start
-  // Nearest point on the span, and its distance to each end along the way.
+  // Nearest point on this way, and its distance from the way's stored start.
   let bestD = Infinity, bestI = s, bestT = 0
   for (let i = s; i < s + r.count - 1; i++) {
     const ax = net.x(i), az = net.z(i), bx = net.x(i + 1), bz = net.z(i + 1)
@@ -108,18 +269,24 @@ export function bridgeHeightAt(net: RoadNetwork, terrain: Terrain, ri: number, x
   let before = 0
   for (let i = s; i < bestI; i++) before += Math.hypot(net.x(i + 1) - net.x(i), net.z(i + 1) - net.z(i))
   before += Math.hypot(net.x(bestI + 1) - net.x(bestI), net.z(bestI + 1) - net.z(bestI)) * bestT
-  let total = before
-  for (let i = bestI; i < s + r.count - 1; i++) total += Math.hypot(net.x(i + 1) - net.x(i), net.z(i + 1) - net.z(i))
-  const toEnd = Math.min(before, total - before)
-  // Short bridges (OSM splits a river crossing into several short ways) get a
-  // proportionally short ramp, otherwise they never reach their deck height.
-  const ramp = Math.min(RAMP, Math.max(2.5, total * 0.28))
-  const t = toEnd >= ramp ? 1 : toEnd / ramp
+  const sChain = info.reverse ? info.startDist + (info.wayLen - before) : info.startDist + before
+  const toEnd = Math.min(sChain, info.totalLen - sChain)
+  const t = toEnd >= info.ramp ? 1 : Math.max(0, toEnd) / info.ramp
   const ease = t * t * (3 - 2 * t)
   const nx = net.x(bestI) + (net.x(bestI + 1) - net.x(bestI)) * bestT
   const nz = net.z(bestI) + (net.z(bestI + 1) - net.z(bestI)) * bestT
   const ground = terrain.meshHeightAt(nx, nz)
-  return Math.max(ground, ground + (bridgeDeckY(net, terrain, ri) - ground) * ease)
+  const h = Math.max(ground, ground + (info.deckY - ground) * ease)
+  // Abutment ends can land in the analytic channel (the carved Tigris is
+  // offset from the real river in places, so a real bank-side abutment may
+  // sit in modelled water). Never let deck hide below the surface: blend
+  // in a floor that rises to 0.55 m above sea level as the ground falls
+  // below the waterline, fading out exactly at the shoreline.
+  if (ground < CONFIG.world.seaLevel) {
+    const floor = CONFIG.world.seaLevel + 0.55 * smoothstep(0, -1.2, ground - CONFIG.world.seaLevel)
+    return Math.max(h, floor)
+  }
+  return h
 }
 
 /** Quad strip between two centreline samples, subdivided across the width. */
@@ -533,19 +700,44 @@ function emitDashes(
   }
 }
 
-/** Terrestrial run: draped ribbon, bend caps, dashes. */
-function emitRun(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, l: SampleLine, junctions: Junction[]) {
+interface ChunkRect { minX: number; maxX: number; minZ: number; maxZ: number }
+
+/** True when (x,z) is strictly inside the chunk (not a clip-boundary point). */
+function insideChunk(rect: ChunkRect, x: number, z: number): boolean {
+  return x > rect.minX + 0.05 && x < rect.maxX - 0.05 && z > rect.minZ + 0.05 && z < rect.maxZ - 0.05
+}
+
+/** Turn angle at a sample joint (rad). */
+function jointTurn(xs: number[], zs: number[], i: number): number {
+  const ax = xs[i] - xs[i - 1], az = zs[i] - zs[i - 1]
+  const bx = xs[i + 1] - xs[i], bz = zs[i + 1] - zs[i]
+  if (Math.hypot(ax, az) < 1e-3 || Math.hypot(bx, bz) < 1e-3) return 0
+  return Math.abs(Math.atan2(ax * bz - az * bx, ax * bx + az * bz))
+}
+
+/**
+ * Terrestrial run: draped ribbon, bend caps, dashes.
+ *
+ * Caps fill the wedge of bare ground that two ribbon segments (or two ways
+ * meeting at a node) leave uncovered on the outside of a bend — the sharp
+ * sand-coloured specks seen mid-road. Every real turn gets one (not just
+ * sharp ones), and run ends inside the chunk get a round cap, which also
+ * covers shallow Y/T joins between two different ways: the old code only
+ * capped interior joints of a single way with turn > 0.22 rad, so way-to-
+ * way joins and shallow forks kept their wedge gaps.
+ */
+function emitRun(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, l: SampleLine, junctions: Junction[], rect: ChunkRect) {
   const { xs, zs, hw, lift, color } = l
   for (let i = 0; i + 1 < xs.length; i++) {
     ribbon(b, terrain, xs[i], zs[i], xs[i + 1], zs[i + 1], hw, lift, color)
   }
   for (let i = 1; i + 1 < xs.length; i++) {
-    const ax = xs[i] - xs[i - 1], az = zs[i] - zs[i - 1]
-    const bx = xs[i + 1] - xs[i], bz = zs[i + 1] - zs[i]
-    const la = Math.hypot(ax, az), lb = Math.hypot(bx, bz)
-    if (la < 1e-3 || lb < 1e-3) continue
-    const turn = Math.abs(Math.atan2(ax * bz - az * bx, ax * bx + az * bz))
-    if (turn > 0.22) jointCap(b, terrain, xs[i], zs[i], hw, lift, color)
+    if (jointTurn(xs, zs, i) > 0.04) jointCap(b, terrain, xs[i], zs[i], hw, lift, color)
+  }
+  const n = xs.length
+  if (n >= 2) {
+    if (insideChunk(rect, xs[0], zs[0])) jointCap(b, terrain, xs[0], zs[0], hw, lift, color)
+    if (insideChunk(rect, xs[n - 1], zs[n - 1])) jointCap(b, terrain, xs[n - 1], zs[n - 1], hw, lift, color)
   }
   emitDashes(dashes, terrain, l, junctions)
 }
@@ -672,8 +864,23 @@ export function roadCollidersForChunk(
   return out
 }
 
+/** Round deck-level fan filling the wedge at a deck bend / way joint. */
+function deckFan(b: MeshBuilder, terrain: Terrain, net: RoadNetwork, ri: number, cx: number, cz: number, r: number) {
+  const cy = bridgeHeightAt(net, terrain, ri, cx, cz)
+  const seg = r > 8 ? 14 : 8
+  let px = cx + r, pz = cz
+  let py = bridgeHeightAt(net, terrain, ri, px, pz)
+  for (let k = 1; k <= seg; k++) {
+    const a = (k / seg) * Math.PI * 2
+    const nx = cx + Math.cos(a) * r, nz = cz + Math.sin(a) * r
+    const ny = bridgeHeightAt(net, terrain, ri, nx, nz)
+    b.tri(cx, cy, cz, nx, ny, nz, px, py, pz, DECK_COLOR, 1, 0, 1, 0)
+    px = nx; py = ny; pz = nz
+  }
+}
+
 /** Bridge span: a level deck with side skirts and parapets. */
-function emitBridge(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, net: RoadNetwork, l: SampleLine) {
+function emitBridge(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, net: RoadNetwork, l: SampleLine, rect: ChunkRect) {
   const { xs, zs, hw, color } = l
   const ys: number[] = []
   for (let i = 0; i < xs.length; i++) ys.push(bridgeHeightAt(net, terrain, l.ri, xs[i], zs[i]))
@@ -712,6 +919,16 @@ function emitBridge(b: MeshBuilder, dashes: MeshBuilder, terrain: Terrain, net: 
       deckQuad(b, ax, az, ay + PARAPET, bx, bz, by + PARAPET, sx, sz,
         s > 0 ? hw - 0.18 : -hw, s > 0 ? hw : -(hw - 0.18), WALL_COLOR)
     }
+  }
+  // Bend / way-joint wedges on the deck itself get the same fan treatment
+  // as terrestrial roads (deck quads alone leave a gap on the outside of a
+  // turn and an overlap on the inside).
+  for (let i = 1; i + 1 < xs.length; i++) {
+    if (jointTurn(xs, zs, i) > 0.04) deckFan(b, terrain, net, l.ri, xs[i], zs[i], hw)
+  }
+  if (xs.length >= 2) {
+    if (insideChunk(rect, xs[0], zs[0])) deckFan(b, terrain, net, l.ri, xs[0], zs[0], hw)
+    if (insideChunk(rect, xs[xs.length - 1], zs[zs.length - 1])) deckFan(b, terrain, net, l.ri, xs[xs.length - 1], zs[zs.length - 1], hw)
   }
   // Lane dashes ride the deck profile.
   const dash = l.style.dash
@@ -764,9 +981,10 @@ export function buildRoadMeshesForChunk(
   // Junctions need every road's samples first, so dashes can skip them.
   const junctions = findJunctions(lines)
 
+  const rect: ChunkRect = { minX, maxX, minZ, maxZ }
   for (const l of lines) {
-    if (l.bridge) emitBridge(b, dashes, terrain, net, l)
-    else emitRun(b, dashes, terrain, l, junctions)
+    if (l.bridge) emitBridge(b, dashes, terrain, net, l, rect)
+    else emitRun(b, dashes, terrain, l, junctions, rect)
   }
   for (const j of junctions) drawJunction(b, terrain, j)
   fillGores(b, terrain, lines)

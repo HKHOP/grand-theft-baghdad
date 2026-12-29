@@ -1,4 +1,5 @@
 import roadsUrl from './roads.bin?url'
+import { RIVER_HALF, tigrisX } from './districts'
 
 /**
  * Baghdad's real road network, loaded from OpenStreetMap.
@@ -126,6 +127,32 @@ export class RoadNetwork {
       this.roads.push({ cls, width, flags, bridge: (flags & 1) !== 0, start: p, count, minX, maxX, minZ, maxZ })
       p += count
     }
+    // Promote unflagged roads that cross the Tigris channel to bridges.
+    // Some real crossings (e.g. the Al-Sinak carriageways near Tahrir) lost
+    // their OSM bridge=yes tag split, so their ribbons draped straight down
+    // the carved channel and under the water. A way counts as a crossing
+    // when it starts on one dry bank, ends on the other, and is short
+    // enough to be a crossing rather than a riverside road following a
+    // bend (signed distance to the centreline changes sign bank-to-bank).
+    for (let i = 0; i < this.roads.length; i++) {
+      const r = this.roads[i]
+      if (!r.bridge && this.crossesRiver(r)) r.bridge = true
+    }
+  }
+
+  /** True when this way runs from one dry Tigris bank to the other. */
+  private crossesRiver(r: RoadRecord): boolean {
+    const s = r.start
+    const d0 = this.px[s] - tigrisX(this.pz[s])
+    const d1 = this.px[s + r.count - 1] - tigrisX(this.pz[s + r.count - 1])
+    const dry = RIVER_HALF + 25
+    if (Math.abs(d0) <= dry || Math.abs(d1) <= dry || (d0 < 0) === (d1 < 0)) return false
+    let len = 0
+    for (let i = s; i < s + r.count - 1; i++) {
+      len += Math.hypot(this.px[i + 1] - this.px[i], this.pz[i + 1] - this.pz[i])
+      if (len > 1600) return false // riverside road following a bend, not a crossing
+    }
+    return true
   }
 
   /**

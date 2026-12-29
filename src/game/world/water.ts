@@ -13,12 +13,14 @@ export function buildWater(scene: THREE.Scene): THREE.Mesh {
   const size = 60000
   const geo = new THREE.PlaneGeometry(size, size, 1, 1)
   geo.rotateX(-Math.PI / 2)
+  // Opaque on purpose: the old transparent surface let submerged road
+  // ribbons and riverbed triangles show through and shimmer against the
+  // plane at the shoreline (the jittery edges). With depthWrite on and no
+  // blending the waterline is a clean, stable intersection.
   const mat = new THREE.MeshStandardMaterial({
     color: 0x1d6280,
     roughness: 0.2,
     metalness: 0.25,
-    transparent: true,
-    opacity: 0.86,
   })
   const water = new THREE.Mesh(geo, mat)
   water.position.y = CONFIG.world.seaLevel
@@ -28,7 +30,9 @@ export function buildWater(scene: THREE.Scene): THREE.Mesh {
 
   // Low-contrast highlight bands drifting along the Tigris channel.
   const glint = new MeshBuilder()
-  const y = CONFIG.world.seaLevel + 0.02
+  // Lifted clear of the surface (was +0.02 m, which z-fought at distance
+  // and strobed as the camera moved) and polygon-offset in the material.
+  const y = CONFIG.world.seaLevel + 0.06
   for (let z = -19200; z < 19200; z += 340) {
     const r = hash4(11, Math.round(z), 3, 7)
     const len = 44 + r * 70
@@ -52,6 +56,7 @@ export function buildWater(scene: THREE.Scene): THREE.Mesh {
   }
   const glintMat = new THREE.MeshBasicMaterial({
     vertexColors: true, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   })
   const highlights = new THREE.Mesh(glint.build(), glintMat)
   highlights.name = 'water-highlights'

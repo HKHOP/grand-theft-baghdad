@@ -42,6 +42,14 @@ export const CONFIG = {
     hazeStrength: 0.5, // how much dust the horizon band carries
   },
   player: {
+    // Body scale vs the 1.86 m reference rig. Game roads run ~0.65× the
+    // width of their real Baghdad counterparts (residential 7 m vs ~11 m,
+    // primary 14 m vs ~21 m measured in roads.bin), so a true-scale figure
+    // loomed over the carriageway. 0.68 puts the avatar at ~1.26 m, in
+    // proportion with the roads it walks on. Buildings/parapets stay
+    // true-scale (accepted trade-off). Applied in buildCharacter (geometry
+    // bake) + Character/bodyCollision anatomical constants.
+    bodyScale: 0.68,
     walkSpeed: 1.95, // brisk human walk (~2.6 steps/s, ~0.74 m step)
     runSpeed: 4.8, // steady run (~3.4 steps/s, ~1.4 m step)
     jumpVelocity: 6.2, // ~0.8 m athletic jump at gravity below (was 8.6 ≈ 1.6 m float)
@@ -59,10 +67,10 @@ export const CONFIG = {
     swimSpeed: 1.6, // breaststroke cruise (m/s)
     swimSprint: 3.2, // front crawl with Shift (m/s)
     swimClimb: 1.15, // rise rate while holding jump (m/s)
-    swimEnterDepth: 1.15, // water deeper than this → most of the body is under
-    swimExitDepth: 0.78, // shallower than this → back on your feet
-    swimFloatDepth: 1.2, // how far the feet hang below the surface at rest
-    swimSurfaceDepth: 0.72, // feet depth when holding jump (body rides high)
+    swimEnterDepth: 0.78, // water deeper than this → most of the body is under (× bodyScale)
+    swimExitDepth: 0.53, // shallower than this → back on your feet (× bodyScale)
+    swimFloatDepth: 0.82, // how far the feet hang below the surface at rest (× bodyScale)
+    swimSurfaceDepth: 0.49, // feet depth when holding jump (body rides high, × bodyScale)
   },
   look: {
     // Head/neck camera tracking (GTA-style): the head follows where the
@@ -85,7 +93,7 @@ export const CONFIG = {
     pitch: 0.18, // default downward tilt: low, near shoulder height
     pitchMin: -0.9, // ~52° up — enough to watch the Baghdad sky and its clouds
     pitchMax: 1.15,
-    eyeHeight: 1.6, // look target above the character's feet
+    eyeHeight: 1.09, // look target above the character's feet (1.6 × bodyScale)
     shoulder: 0.22, // character offset: fraction of half-frame width (0 = centred, 0.22 ≈ 39% from left)
     collisionPad: 0.25, // keep the boom this far off walls/blocks
   },
