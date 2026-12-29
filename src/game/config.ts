@@ -50,8 +50,8 @@ export const CONFIG = {
     // true-scale (accepted trade-off). Applied in buildCharacter (geometry
     // bake) + Character/bodyCollision anatomical constants.
     bodyScale: 0.68,
-    walkSpeed: 1.95, // brisk human walk (~2.6 steps/s, ~0.74 m step)
-    runSpeed: 4.8, // steady run (~3.4 steps/s, ~1.4 m step)
+    walkSpeed: 1.33, // brisk walk, × bodyScale (was 1.95 at 1× — unscaled speed on a 0.68× body reads as racing; stride/cadence scale with it)
+    runSpeed: 3.26, // steady run, × bodyScale (was 4.8 at 1×)
     jumpVelocity: 6.2, // ~0.8 m athletic jump at gravity below (was 8.6 ≈ 1.6 m float)
     gravity: -24,
     fallGravityMultiplier: 1.25, // fall faster than rise: snappy, grounded arcs
@@ -64,8 +64,8 @@ export const CONFIG = {
     flySprint: 33.3, // 120 km/h with Shift held
     flyClimb: 9, // vertical speed up/down (m/s)
     // Swimming (the Tigris). You only ever swim UP — there is no dive key.
-    swimSpeed: 1.6, // breaststroke cruise (m/s)
-    swimSprint: 3.2, // front crawl with Shift (m/s)
+    swimSpeed: 1.09, // breaststroke cruise (m/s), × bodyScale (was 1.6)
+    swimSprint: 2.18, // front crawl with Shift (m/s), × bodyScale (was 3.2)
     swimClimb: 1.15, // rise rate while holding jump (m/s)
     swimEnterDepth: 0.78, // water deeper than this → most of the body is under (× bodyScale)
     swimExitDepth: 0.53, // shallower than this → back on your feet (× bodyScale)
