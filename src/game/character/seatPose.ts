@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { CONFIG } from '../config'
+import { CONFIG, type CarModelDef } from '../config'
 import type { CharacterRig } from './buildCharacter'
 
 /**
@@ -42,8 +42,9 @@ export interface SeatRig {
   l2: number
 }
 
-export function makeSeatRig(): SeatRig {
-  const A = CONFIG.car.anchors
+export function makeSeatRig(def?: CarModelDef): SeatRig {
+  // The model's own anchors (each car has its own seat, wheel and rim).
+  const A = def ?? CONFIG.car.anchors
   const seat = new THREE.Vector3(A.seat.x, A.seat.y, A.seat.z)
   const axis = new THREE.Vector3(...A.steerAxis).normalize()
   const centre = new THREE.Vector3(A.steer.x, A.steer.y, A.steer.z)

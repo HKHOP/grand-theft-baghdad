@@ -2,10 +2,16 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { CONFIG, type CarModelDef } from '../config'
 import chargerUrl from '../assets/car/charger.glb?url'
-import policeUrl from '../assets/car/police.glb?url'
-import kiaUrl from '../assets/car/kia.glb?url'
+import hiluxUrl from '../assets/car/hilux.glb?url'
+import grSupraUrl from '../assets/car/gr_supra.glb?url'
+import supraMk4Url from '../assets/car/supra_mk4.glb?url'
 
-const URLS: Record<string, string> = { charger: chargerUrl, police: policeUrl, kia: kiaUrl }
+const URLS: Record<string, string> = {
+  charger: chargerUrl,
+  hilux: hiluxUrl,
+  gr_supra: grSupraUrl,
+  supra_mk4: supraMk4Url,
+}
 
 /**
  * Car rigs, built once per model from its GLB and cloned per car instance
@@ -93,6 +99,27 @@ export function cloneCarLights(root: THREE.Object3D, def: CarModelDef): CarLight
   return collectLights(root, true, def)
 }
 
+/**
+ * Some GLB exports tag every material as a metal (metalness 1). Metals have
+ * no diffuse term, so rubber / plastic / leather parts render pitch black.
+ * Put those back to being dielectrics — paint, chrome and glass stay metal.
+ */
+function fixMetalness(m: THREE.Material) {
+  const std = m as THREE.MeshStandardMaterial
+  if (typeof std.metalness !== 'number') return
+  const n = (m.name || '').toLowerCase()
+  if (/tire|tyre|rubber|pneu/.test(n)) {
+    std.metalness = 0
+    std.roughness = Math.max(std.roughness, 0.78)
+  } else if (/plastic|leather|fabric|interior|seat|carpet|trim|dash|cloth|vinyl|gum/.test(n)) {
+    std.metalness = Math.min(std.metalness, 0.12)
+    if (std.roughness < 0.3) std.roughness = 0.45
+  }
+  // Never let a car part be a perfect mirror without an env map to reflect.
+  if (std.roughness < 0.06) std.roughness = 0.06
+  if (std.metalness > 0.92) std.metalness = 0.92
+}
+
 /** A group that maps a raw GLB into the game's car frame. */
 function normGroup(def: CarModelDef, name: string): THREE.Group {
   const g = new THREE.Group()
@@ -123,7 +150,17 @@ export function buildCarRig(src: THREE.Object3D, def: CarModelDef): {
     if (!o) { console.warn(`[car] ${def.glb}: node "${n}" not found — skipping it`); continue }
     parts[n] = o
   }
-  for (const o of Object.values(parts)) o.removeFromParent()
+  // Detach a node while KEEPING its world transform: Sketchfab exports bury
+  // the wheels/doors/steering wheel under rotated + scaled parents, so just
+  // re-parenting them would teleport them to the origin.
+  src.updateMatrixWorld(true)
+  const detach = (o: THREE.Object3D) => {
+    const m = o.matrixWorld.clone()
+    o.removeFromParent()
+    m.decompose(o.position, o.quaternion, o.scale)
+    return o
+  }
+  for (const o of Object.values(parts)) detach(o)
 
   // Anything not explicitly taken (body shell, the rest of the model) is
   // kept as-is inside the normalised frame.
@@ -174,7 +211,7 @@ export function buildCarRig(src: THREE.Object3D, def: CarModelDef): {
       hinge = { x: box.min.x, z: front }
       if (def.norm.rotY !== 0) hinge = { x: front, z: outer }
     }
-    for (const n of doorNodes) n.removeFromParent()
+    for (const n of doorNodes) detach(n)
     door.position.set(hinge.x, 0, hinge.z)
     for (const n of doorNodes) {
       n.position.x -= hinge.x
@@ -202,7 +239,9 @@ export function buildCarRig(src: THREE.Object3D, def: CarModelDef): {
     steerNode.position.sub(c)
     steer.add(steerNode)
   }
-  norm.add(steerPivot)
+  // The steering-wheel anchors are in CAR space (the same frame the seated
+  // driver's hands are solved in), so the pivot hangs off `tilt`, not `norm`.
+  tilt.add(steerPivot)
 
   // --- driver anchor (NOT under the scaled frame: the character rides it) -
   const seat = new THREE.Group()
@@ -233,10 +272,20 @@ export function buildCarRig(src: THREE.Object3D, def: CarModelDef): {
   }
 
   // Shadows: a car is a big sunlit object.
+  // Also fix glTF materials that ship every surface as a mirror (metalness 1):
+  // rubber, plastic and leather are dielectrics — left at metalness 1 they
+  // have no diffuse at all and read as black holes even with an environment.
+  const fixed = new Set<THREE.Material>()
   root.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh) {
-      o.castShadow = true
-      o.receiveShadow = true
+    const mesh = o as THREE.Mesh
+    if (!mesh.isMesh) return
+    mesh.castShadow = true
+    mesh.receiveShadow = true
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+    for (const m of mats) {
+      if (!m || fixed.has(m)) continue
+      fixed.add(m)
+      fixMetalness(m)
     }
   })
 

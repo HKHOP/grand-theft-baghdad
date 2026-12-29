@@ -154,6 +154,7 @@ export class Character {
   scripted = false
   private seatParams: SeatPoseParams = { blend: 0, tuck: 0, reach: 0, twist: 0, steer: 0, lean: 0 }
   private seatRig: SeatRig | null = null
+  private seatRigs = new Map<string, SeatRig>()
   private descentRate = 0 // constant speed for the current step-down (m/s)
   private netGrounded = true
 
@@ -1620,7 +1621,12 @@ export class Character {
    * seated driver described by `p`. The vehicle owns this character's
    * transform while it is seated — the caller places `group` itself.
    */
-  animateSeat(dt: number, p: SeatPoseParams) {
+  animateSeat(dt: number, p: SeatPoseParams, def?: import('../config').CarModelDef) {
+    if (def) {
+      let rig = this.seatRigs.get(def.glb)
+      if (!rig) { rig = makeSeatRig(def); this.seatRigs.set(def.glb, rig) }
+      this.seatRig = rig
+    }
     this.seatParams = p
     this.speed = 0
     this.velocity.set(0, 0, 0)

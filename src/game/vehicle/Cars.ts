@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { CONFIG } from '../config'
+import { CONFIG, standSpotOf } from '../config'
 import type { Character } from '../character/Character'
 import type { BoxCollider } from '../world/types'
 import { Car } from './Car'
@@ -75,10 +75,11 @@ export class Cars {
     let best: Car | null = null
     let bestD = C.enterRange
     for (const car of this.list) {
-      // Measure to the driver's door (car-local x = +1.06 is the door skin).
+      // Measure to the driver's door (each model has its own stand spot).
       const s = Math.sin(car.yaw), c = Math.cos(car.yaw)
-      const dx = x - (car.x + 1.06 * c + 0.2 * s)
-      const dz = z - (car.z - 1.06 * s + 0.2 * c)
+      const spot = standSpotOf(car.rig.def)
+      const dx = x - (car.x + spot.x * c + spot.z * s)
+      const dz = z - (car.z - spot.x * s + spot.z * c)
       const d = Math.hypot(dx, dz)
       if (d < bestD) { bestD = d; best = car }
     }
@@ -278,7 +279,8 @@ export class Cars {
         scene.add(char.group)
         if (car) {
           const s = Math.sin(car.yaw), c = Math.cos(car.yaw)
-          const lx = C.standSpot.x, lz = C.standSpot.z
+          const spot = standSpotOf(car.rig.def)
+          const lx = spot.x, lz = spot.z
           char.group.position.set(car.x + lx * c + lz * s, this.env.ground(car.x, car.z), car.z - lx * s + lz * c)
         }
       }

@@ -21,8 +21,18 @@ export interface CarModelDef {
   gripL: number
   gripR: number
   starter: { x: number; y: number; z: number }
+  /** Where the driver stands to get in (car-local x,z) — defaults to 1.23 m
+   *  out from the seat on the driver's own side. */
+  standSpot?: { x: number; z: number }
   /** GLB material names of the lamp lenses. */
   lamps: { brake: string[]; head: string[] }
+}
+
+/** Where the driver stands to get in, on the car's own driver side. */
+export function standSpotOf(def: CarModelDef): { x: number; z: number } {
+  if (def.standSpot) return def.standSpot
+  const side = def.seat.x >= 0 ? 1 : -1
+  return { x: def.seat.x + side * 1.23, z: def.seat.z + 0.21 }
 }
 
 // Dodge Charger SRT Hellcat — the reference car, measured off its GLB.
@@ -50,50 +60,86 @@ const CHARGER: CarModelDef = {
   },
 }
 
-// Police cruiser (Crown Vic). A 6.7 m skinned rig sitting 0.44 m off its own
-// centreline: normalised to 5.36 m and re-centred. Its wheels are bones of
-// that rig and it has no separate door or steering wheel node, so those
-// animations are skipped. Anchors come from the reference cabin proportions.
-const POLICE: CarModelDef = {
-  glb: 'police',
-  type: 'police',
-  wheels: { wheelBase: 2.92, track: 1.66, radius: 0.36 },
-  norm: { rotY: 0, scale: 0.8, x: 0.344, y: -0.02, z: -0.06 },
-  parts: { body: null, door: null, steer: null, wheels: null },
-  seat: { x: 0.37, y: -0.02, z: -0.05 },
-  doorHinge: null,
-  doorOpen: -1.05,
-  steer: { x: 0.37, y: 0.9, z: 0.27 },
+// 2022 Toyota Hilux (double cab pickup). A full rig: four wheels, all four
+// doors, the steering wheel, the seats and every lamp lens. The model faces
+// −Z and is right-hand drive (the steering wheel sits at raw +X), so it gets
+// a half turn and the driver's door is `door_rf`.
+const HILUX: CarModelDef = {
+  glb: 'hilux',
+  type: 'pickup',
+  // raw front is −Z: rotate 180° so +Z is forward, and re-centre the length
+  norm: { rotY: Math.PI, scale: 1, x: 0, y: 0, z: 0.235 },
+  parts: {
+    body: null, door: 'door_rf', steer: 'movsteer_10',
+    wheels: ['wheel_rf003', 'wheel_rf', 'wheel_rf002', 'wheel_rf001'],
+  },
+  // driver is on the right (game −X): seat + wheel + dash button in its frame
+  // (the values below include the norm offset, i.e. they are car-space)
+  seat: { x: -0.375, y: 0.28, z: 0.20 },
+  doorHinge: { x: 1.038, z: -0.958 },
+  doorOpen: 1.05,
+  steer: { x: -0.375, y: 1.203, z: 0.786 },
   steerAxis: [0, -0.388, 0.922],
-  steerRim: 0.17,
+  steerRim: 0.19,
   gripL: 24,
   gripR: 156,
-  starter: { x: 0.17, y: 0.82, z: 0.4 },
-  // real material names from police.glb (it has no separate head lens)
-  lamps: { brake: ['brake'], head: [] },
+  starter: { x: -0.165, y: 1.113, z: 0.926 },
+  standSpot: { x: -1.6, z: 0.4 },
+  lamps: {
+    brake: ['left_rear_light', 'right_rear_light'],
+    head: ['right_front_light', 'hilux_headlight.0'],
+  },
 }
 
-// Kia Tasman pickup. Its length runs along −X in the raw file (front at
-// x = −1.50), so it needs a quarter turn; the wheel is on the other side of
-// the cabin from the Charger's.
-const KIA: CarModelDef = {
-  glb: 'kia',
-  type: 'pickup',
-  wheels: { wheelBase: 3.2, track: 1.72, radius: 0.4 },
-  norm: { rotY: Math.PI / 2, scale: 1, x: 0, y: -0.05, z: -0.205 },
-  parts: { body: null, door: null, steer: null, wheels: null },
-  seat: { x: -0.4, y: -0.02, z: -0.03 },
+// Toyota GR Supra (2020). Four separate wheel nodes (spin + steer); the
+// body is one shell, so there is no door / steering-wheel node to move.
+const GR_SUPRA: CarModelDef = {
+  glb: 'gr_supra',
+  type: 'sports',
+  norm: { rotY: 0, scale: 1, x: 0, y: 0, z: -0.17 },
+  parts: {
+    body: null, door: null, steer: null,
+    wheels: ['WheelFtL', 'WheelFtR', 'WheelBkL', 'WheelBkR'],
+  },
+  seat: { x: 0.37, y: 0.02, z: -0.15 },
   doorHinge: null,
   doorOpen: -1.05,
-  steer: { x: -0.4, y: 1.23, z: 0.295 },
+  steer: { x: 0.37, y: 0.9, z: 0.3 },
   steerAxis: [0, -0.388, 0.922],
-  steerRim: 0.175,
+  steerRim: 0.16,
   gripL: 24,
   gripR: 156,
-  starter: { x: -0.2, y: 1.0, z: 0.42 },
+  starter: { x: 0.16, y: 0.81, z: 0.44 },
   lamps: {
-    brake: ['rearlamp_red_267109988', 'rearlamp_off_267110486'],
-    head: ['headlamp_main_267110069', 'inside_headlamp_267200511'],
+    brake: ['Toyota_Supra_2020_with_Interior_noTTo3Ds_glass_red.001',
+      'Toyota_Supra_2020_with_Interior_noTTo3Ds_glassRedIllumTexT'],
+    head: ['Toyota_Supra_2020_with_Interior_noTTo3Ds_glass_clear.002',
+      'Toyota_Supra_2020_with_Interior_noTTo3Ds_reflectLed.002'],
+  },
+}
+
+// Toyota Supra Mk IV (1994). Its wheels are four separate meshes named
+// Object_18..21; bumpers/lights are one shell. Front is +Z in the file.
+const SUPRA_MK4: CarModelDef = {
+  glb: 'supra_mk4',
+  type: 'sports',
+  norm: { rotY: 0, scale: 1, x: 0, y: 0, z: 0.019 },
+  parts: {
+    body: null, door: null, steer: null,
+    wheels: ['Object_21', 'Object_19', 'Object_18', 'Object_20'],
+  },
+  seat: { x: 0.34, y: -0.09, z: -0.15 },
+  doorHinge: null,
+  doorOpen: -1.05,
+  steer: { x: 0.34, y: 0.62, z: 0.25 },
+  steerAxis: [0, -0.388, 0.922],
+  steerRim: 0.16,
+  gripL: 24,
+  gripR: 156,
+  starter: { x: 0.13, y: 0.53, z: 0.39 },
+  lamps: {
+    brake: ['TOYOTA_SUPRA_BRAKE_LIGHT'],
+    head: ['TOYOTA_SUPRA_HEADLIGHT_BASE_CHROME', 'TOYOTA_SUPRA_MAIN_LIGHT'],
   },
 }
 
@@ -235,8 +281,9 @@ export const CONFIG = {
     // every anchor is in that normalised frame, measured from the mesh.
     models: {
       charger: CHARGER,
-      police: POLICE,
-      kia: KIA,
+      hilux: HILUX,
+      gr_supra: GR_SUPRA,
+      supra_mk4: SUPRA_MK4,
     },
     // Shortcut for the paths that only care about the reference car.
     anchors: CHARGER,
@@ -298,8 +345,9 @@ export const CONFIG = {
     // Hellcat is the first thing you find.
     spawns: [
       { model: 'charger', x: 16.5, z: 55, yaw: Math.PI * 0.92 },
-      { model: 'police', x: 22.5, z: 58.5, yaw: Math.PI * 0.98 },
-      { model: 'kia', x: 11.5, z: 59.5, yaw: Math.PI * 1.06 },
+      { model: 'hilux', x: 22.5, z: 58.5, yaw: Math.PI * 0.98 },
+      { model: 'gr_supra', x: 11.5, z: 59.5, yaw: Math.PI * 1.06 },
+      { model: 'supra_mk4', x: 27.5, z: 54.5, yaw: Math.PI * 1.12 },
     ],
   },
   hud: {

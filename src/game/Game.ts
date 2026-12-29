@@ -9,6 +9,7 @@ import { InputManager } from './input/InputManager'
 import { TouchControls } from './input/TouchControls'
 import { ThirdPersonCamera, cameraRelativeWish } from './camera/ThirdPersonCamera'
 import { buildWorld } from './world/World'
+import { buildEnvironment } from './world/env'
 import { loadRoadNetwork } from './world/RoadNetwork'
 import { loadPlaceIndex } from './world/PlaceIndex'
 import { Character } from './character/Character'
@@ -70,6 +71,12 @@ export function createGame(
   container.appendChild(renderer.domElement)
 
   const scene = new THREE.Scene()
+  // Image-based lighting from a generated sky: metallic car paint, chrome
+  // and glass (metalness 1) only show what they reflect — without this they
+  // render black.
+  const env = buildEnvironment(renderer)
+  scene.environment = env
+  scene.environmentIntensity = 0.85
   const camera = new THREE.PerspectiveCamera(60, container.clientWidth / container.clientHeight, 0.25, 2400) // near 0.25 (was 0.1): depth precision at range, stops shoreline z-fighting shimmer
 
   // Ambient occlusion (SSAO) + soft-shadow post chain, high tier only:
@@ -554,7 +561,7 @@ export function createGame(
           p.char.group.position.set(0, 0, 0)
           p.char.group.rotation.set(0, 0, 0)
           p.char.yaw = 0
-          p.char.animateSeat(dt, { blend: 1, tuck: 0, reach: 0, twist: 0, steer: car.steerAngle, lean: 0.06 })
+          p.char.animateSeat(dt, { blend: 1, tuck: 0, reach: 0, twist: 0, steer: car.steerAngle, lean: 0.06 }, car.rig.def)
         } else {
           if (p.char.group.parent !== scene) scene.add(p.char.group)
           p.char.updateRemote(dt)
@@ -692,6 +699,8 @@ export function createGame(
       })
       ssaoPass.dispose()
       composer.dispose()
+      scene.environment = null
+      env.dispose()
       renderer.dispose()
       renderer.domElement.remove()
     },

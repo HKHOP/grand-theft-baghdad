@@ -59,6 +59,7 @@ globalThis.fetch = async (url) => {
 
 const { CONFIG } = require(path.join(outDir, 'cfg.cjs'))
 const { Car } = require(path.join(outDir, 'car.cjs'))
+const THREE = require('three')
 const { loadRoadNetwork, roadNetwork } = require(path.join(outDir, 'net.cjs'))
 const { roadCollidersForChunk, bridgeHeightAt } = require(path.join(outDir, 'mesh.cjs'))
 const { getTerrain, groundAt } = require(path.join(outDir, 'terrain.cjs'))
@@ -128,14 +129,17 @@ console.log(`colliders around the run: ${cols.length}`)
 
 // --- drive it -------------------------------------------------------------
 const rig = {
-  root: { position: { set() {} }, rotation: { set() {} } },
-  tilt: { rotation: { set() {} }, position: { y: 0 } },
-  door: { rotation: { y: 0 } },
-  steer: { rotation: { z: 0 } },
-  seat: {}, wheels: [],
-  gripL: {}, gripR: {}, starter: {},
+  root: new THREE.Group(),
+  tilt: new THREE.Group(),
+  door: new THREE.Group(),
+  steer: new THREE.Group(),
+  seat: new THREE.Group(),
+  wheels: [],
+  gripL: new THREE.Vector3(), gripR: new THREE.Vector3(), starter: new THREE.Vector3(),
   lights: { brake: [], head: [] },
+  def: CONFIG.car.models.charger,
 }
+rig.root.add(rig.tilt, rig.door, rig.steer, rig.seat)
 const car = new Car(rig)
 const [x0, z0] = best.pts[0]
 const [x1, z1] = best.pts[1]

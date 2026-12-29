@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { CONFIG } from '../config'
+import { CONFIG, standSpotOf, type CarModelDef } from '../config'
 import type { Character } from '../character/Character'
 import type { SeatPoseParams } from '../character/seatPose'
 import type { Car } from './Car'
@@ -20,13 +20,15 @@ export type EnterPhase =
   | 'shutOut' // door shuts behind you
 
 const S = CONFIG.car.seq
-const A = CONFIG.car.anchors
 
 const ease = (t: number) => t * t * (3 - 2 * t)
 const clamp01 = (t: number) => (t < 0 ? 0 : t > 1 ? 1 : t)
 
 /** Car-local yaw that faces from the standing spot straight at the seat. */
-const STAND_YAW = Math.atan2(A.seat.x - CONFIG.car.standSpot.x, A.seat.z - CONFIG.car.standSpot.z)
+function standYawOf(def: CarModelDef) {
+  const s = standSpotOf(def)
+  return Math.atan2(def.seat.x - s.x, def.seat.z - s.z)
+}
 
 function angleLerp(a: number, b: number, t: number) {
   let d = (b - a) % (Math.PI * 2)
@@ -114,6 +116,11 @@ export class CarEntry {
     const ctx = this.ctx
     if (!ctx || this.phase === 'idle') return
     const { car, char, scene } = ctx
+    // Every model has its own seat, steering wheel and door-side spot.
+    const def = car.rig.def
+    const A = def
+    const spotCfg = standSpotOf(def)
+    const STAND_YAW = standYawOf(def)
     this.t += dt
     this.pose.steer = driving.steer
 
@@ -136,7 +143,7 @@ export class CarEntry {
         const faceWorld = car.yaw + STAND_YAW
         char.yaw = angleLerp(char.yaw, faceWorld, 1 - Math.exp(-12 * dt))
         char.group.rotation.y = char.yaw
-        char.animateSeat(dt, this.pose)
+        char.animateSeat(dt, this.pose, def)
         if (this.t >= S.doorOpen) this.enter('climb')
         break
       }
@@ -151,8 +158,8 @@ export class CarEntry {
         this.pose.tuck = Math.sin(clamp01(u) * Math.PI)
         this.pose.lean = 0.06 + 0.34 * this.pose.tuck
         // Scripted path: kerb → over the sill → down onto the cushion.
-        const sx = CONFIG.car.standSpot.x - A.seat.x
-        const sz = CONFIG.car.standSpot.z - A.seat.z
+        const sx = spotCfg.x - A.seat.x
+        const sz = spotCfg.z - A.seat.z
         const sy = -A.seat.y
         char.group.position.set(
           sx * (1 - e),
@@ -160,7 +167,7 @@ export class CarEntry {
           sz * (1 - e),
         )
         char.group.rotation.y = angleLerp(STAND_YAW, 0, e)
-        char.animateSeat(dt, this.pose)
+        char.animateSeat(dt, this.pose, def)
         if (u >= 1) this.enter('settle')
         break
       }
@@ -236,8 +243,8 @@ export class CarEntry {
         this.pose.blend = 1 - clamp01((u - 0.25) / 0.6)
         this.pose.tuck = Math.sin(u * Math.PI)
         this.pose.lean = 0.06 + 0.34 * this.pose.tuck
-        const sx = CONFIG.car.standSpot.x - A.seat.x
-        const sz = CONFIG.car.standSpot.z - A.seat.z
+        const sx = spotCfg.x - A.seat.x
+        const sz = spotCfg.z - A.seat.z
         const sy = -A.seat.y
         char.group.position.set(
           sx * e,
@@ -245,7 +252,7 @@ export class CarEntry {
           sz * e,
         )
         char.group.rotation.y = angleLerp(0, STAND_YAW, e)
-        char.animateSeat(dt, this.pose)
+        char.animateSeat(dt, this.pose, def)
         if (u >= 1) {
           this.detach(ctx)
           this.enter('shutOut')
@@ -257,7 +264,7 @@ export class CarEntry {
         car.doorOpen = 1 - ease(clamp01(this.t / S.doorClose))
         this.pose.blend = 0
         this.pose.tuck = 0
-        char.animateSeat(dt, this.pose)
+        char.animateSeat(dt, this.pose, def)
         if (this.t >= S.doorClose) {
           const c = this.ctx?.car ?? null
           this.phase = 'idle'
@@ -271,7 +278,7 @@ export class CarEntry {
     // The seated pose is only rebuilt while the rig is parented to the car
     // (the walking phases already ran their own animate()).
     if (char.group.parent === car.rig.seat && this.phase !== 'climb' && this.phase !== 'climbOut') {
-      char.animateSeat(dt, this.pose)
+      char.animateSeat(dt, this.pose, def)
     }
   }
 
@@ -284,7 +291,8 @@ export class CarEntry {
   private standWorld(ctx: EntryCtx, out: THREE.Vector3) {
     const { car } = ctx
     const s = Math.sin(car.yaw), c = Math.cos(car.yaw)
-    const x = CONFIG.car.standSpot.x, z = CONFIG.car.standSpot.z
+    const spot = standSpotOf(car.rig.def)
+    const x = spot.x, z = spot.z
     const wx = car.x + x * c + z * s
     const wz = car.z - x * s + z * c
     return out.set(wx, ctx.ground(wx, wz), wz)
@@ -293,14 +301,16 @@ export class CarEntry {
   /** Move the character into the car's seat anchor (car-local space). */
   private attach(ctx: EntryCtx) {
     const { car, char } = ctx
+    const A = car.rig.def
+    const spot = standSpotOf(A)
     car.rig.seat.add(char.group)
     // Keep the standing transform as the starting point of the path.
     char.group.position.set(
-      CONFIG.car.standSpot.x - A.seat.x,
+      spot.x - A.seat.x,
       -A.seat.y,
-      CONFIG.car.standSpot.z - A.seat.z,
+      spot.z - A.seat.z,
     )
-    char.group.rotation.set(0, STAND_YAW, 0)
+    char.group.rotation.set(0, standYawOf(A), 0)
     char.velocity.set(0, 0, 0)
     char.speed = 0
   }
@@ -311,7 +321,7 @@ export class CarEntry {
     const p = this.standWorld(ctx, _spot)
     scene.add(char.group)
     char.group.position.copy(p)
-    char.yaw = car.yaw + STAND_YAW
+    char.yaw = car.yaw + standYawOf(car.rig.def)
     char.group.rotation.set(0, char.yaw, 0)
     char.velocity.set(0, 0, 0)
     char.speed = 0
