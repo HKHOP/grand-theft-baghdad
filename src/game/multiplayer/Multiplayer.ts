@@ -97,6 +97,8 @@ export class Multiplayer {
         this.cb.onRemoteInput?.(conn.peer, {
           moveX: msg.moveX, moveZ: msg.moveZ, camYaw: msg.camYaw, camPitch: msg.camPitch ?? 0,
           run: msg.run, jump: msg.jump, jumpHeld: msg.jumpHeld ?? false,
+          drive: msg.drive,
+          interact: msg.interact,
         })
       }
     })

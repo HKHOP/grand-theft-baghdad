@@ -1,16 +1,33 @@
 import type { NetworkPose } from '../character/Character'
 
 /** Wire messages (JSON over PeerJS DataConnection / WebRTC DataChannel). */
+/** One vehicle as the host simulates it (host-authoritative, like avatars). */
+export interface CarNet {
+  id: number
+  x: number; y: number; z: number; yaw: number
+  /** Forward speed (m/s), front-wheel angle (rad), door 0…1, engine on. */
+  speed: number; steer: number; door: number
+  engine: boolean
+  /** Player id in the driver's seat, or '' when the car is empty. */
+  driver: string
+}
+
 export type ClientToHost =
   | { t: 'hello'; name: string }
-  | { t: 'input'; seq: number; moveX: number; moveZ: number; camYaw: number; camPitch: number; run: boolean; jump: boolean; jumpHeld?: boolean }
+  | { t: 'input'; seq: number; moveX: number; moveZ: number; camYaw: number; camPitch: number; run: boolean; jump: boolean; jumpHeld?: boolean
+      /** Driving controls while seated in a vehicle (host applies them). */
+      drive?: { throttle: number; steer: number; handbrake: boolean }
+      /** Edge-triggered interact request (get in / get out). */
+      interact?: boolean }
 
 export type HostToClient =
   | { t: 'welcome'; yourId: string }
-  | { t: 'snap'; tick: number; players: Array<{ id: string; name: string } & NetworkPose> }
+  | { t: 'snap'; tick: number; players: Array<{ id: string; name: string; seated?: boolean } & NetworkPose>; cars?: CarNet[] }
 
 export interface RemoteInput {
   moveX: number; moveZ: number; camYaw: number; camPitch: number; run: boolean; jump: boolean; jumpHeld: boolean
+  drive?: { throttle: number; steer: number; handbrake: boolean }
+  interact?: boolean
 }
 
 const SHIRT_COLORS = [0x2e7d6b, 0xb5522f, 0x35548f, 0x8f355f, 0x7a8a2a, 0xd98a2b, 0x5f8f9e, 0xa03a2a]

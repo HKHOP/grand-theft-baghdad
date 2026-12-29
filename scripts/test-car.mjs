@@ -1,0 +1,444 @@
+#!/usr/bin/env node
+/**
+ * Headless verification for the vehicle feature (no browser, no rendering).
+ *
+ * Compiles the REAL modules with esbuild and measures:
+ *   1. seating geometry  — does the seated rig actually sit in the seat, with
+ *                          both hands on the steering rim, the right hand on
+ *                          the START button when reaching, and the body inside
+ *                          the cabin (no head through the roof, no feet
+ *                          through the floor, no legs through the dash)?
+ *   2. car physics       — 0→100 km/h, top speed, braking distance, turning
+ *                          radius, and "engine off = it does not move".
+ *   3. enter sequence    — runs the real CarEntry over the real Character and
+ *                          asserts the beats happen in order and end with the
+ *                          engine running, the door shut and the driver
+ *                          seated, then drives it and checks it moves.
+ *
+ * Run: node scripts/test-car.mjs
+ */
+import esbuild from 'esbuild'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+import fs from 'node:fs'
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const outDir = path.join(root, '.tmp-test')
+fs.rmSync(outDir, { recursive: true, force: true })
+await esbuild.build({
+  entryPoints: {
+    cfg: 'src/game/config.ts',
+    rig: 'src/game/character/buildCharacter.ts',
+    seat: 'src/game/character/seatPose.ts',
+    char: 'src/game/character/Character.ts',
+    car: 'src/game/vehicle/Car.ts',
+    entry: 'src/game/vehicle/CarEntry.ts',
+    model: 'src/game/vehicle/CarModel.ts',
+  },
+  outdir: outDir,
+  // `import x from './charger.glb?url'` is a Vite asset URL — stub it so the
+  // rig builder can be bundled for the headless checks.
+  plugins: [{
+    name: 'vite-url-stub',
+    setup(b) {
+      b.onResolve({ filter: /\?url$/ }, (args) => ({ path: args.path, namespace: 'url-stub' }))
+      b.onLoad({ filter: /.*/, namespace: 'url-stub' }, () => ({ contents: 'export default "stub.glb"', loader: 'js' }))
+    },
+  }],
+  absWorkingDir: root,
+  bundle: true,
+  format: 'cjs',
+  platform: 'node',
+  target: 'node20',
+  external: ['three'],
+  logLevel: 'error',
+  outExtension: { '.js': '.cjs' },
+})
+
+const require = createRequire(import.meta.url)
+const THREE = require('three')
+const { CONFIG } = require(path.join(outDir, 'cfg.cjs'))
+const { buildCharacter } = require(path.join(outDir, 'rig.cjs'))
+const { applySeatPose, makeSeatRig } = require(path.join(outDir, 'seat.cjs'))
+const { Character } = require(path.join(outDir, 'char.cjs'))
+const { Car } = require(path.join(outDir, 'car.cjs'))
+const { CarEntry } = require(path.join(outDir, 'entry.cjs'))
+const { buildCarRig } = require(path.join(outDir, 'model.cjs'))
+const { GLTFLoader } = require('three/examples/jsm/loaders/GLTFLoader.js')
+
+const A = CONFIG.car.anchors
+let failures = 0
+const check = (name, ok, detail) => {
+  if (!ok) failures++
+  console.log(`${ok ? '  ok  ' : ' FAIL '} ${name}${detail ? ' — ' + detail : ''}`)
+}
+const fmt = (n, d = 3) => Number(n).toFixed(d)
+
+/** A stand-in car rig: plain groups positioned exactly like the GLB's. */
+function mockRig() {
+  const root = new THREE.Group()
+  const tilt = new THREE.Group()
+  root.add(tilt)
+  const door = new THREE.Group()
+  door.position.set(A.doorHinge.x, 0, A.doorHinge.z)
+  tilt.add(door)
+  const steer = new THREE.Group()
+  steer.position.set(A.steer.x, A.steer.y, A.steer.z)
+  tilt.add(steer)
+  const seat = new THREE.Group()
+  seat.position.set(A.seat.x, A.seat.y, A.seat.z)
+  tilt.add(seat)
+  const wheels = [[0.85, 0.373, 1.517], [-0.85, 0.373, 1.517], [0.85, 0.373, -1.52], [-0.85, 0.373, -1.52]]
+    .map((p, i) => {
+      const pivot = new THREE.Group()
+      pivot.position.set(p[0], p[1], p[2])
+      const spin = new THREE.Group()
+      pivot.add(spin)
+      root.add(pivot)
+      return { pivot, spin, front: i < 2 }
+    })
+  return {
+    root, tilt, door, steer, seat, wheels,
+    gripL: new THREE.Vector3(), gripR: new THREE.Vector3(),
+    starter: new THREE.Vector3(A.starter.x, A.starter.y, A.starter.z),
+    dispose() {},
+  }
+}
+
+/** Put a rig in "car space": root → tilt → seat → character group. */
+function seatedRig() {
+  const rig = buildCharacter(0x2e7d6b)
+  const carRoot = new THREE.Group()
+  const tilt = new THREE.Group()
+  carRoot.add(tilt)
+  const seat = new THREE.Group()
+  seat.position.set(A.seat.x, A.seat.y, A.seat.z)
+  tilt.add(seat)
+  seat.add(rig.group)
+  rig.group.position.set(0, 0, 0)
+  return { rig, carRoot }
+}
+
+function handWorld(rig, which) {
+  const o = which === 'L' ? rig.handL : rig.handR
+  return o.getWorldPosition(new THREE.Vector3())
+}
+
+// =========================================================================
+// 1. SEATING GEOMETRY
+// =========================================================================
+console.log('\n1. seated driver geometry (measured against the GLB anchors)')
+{
+  const seatRig = makeSeatRig()
+  const { rig, carRoot } = seatedRig()
+  applySeatPose(rig, { blend: 1, tuck: 0, reach: 0, twist: 0, steer: 0, lean: 0.06 }, seatRig)
+  carRoot.updateMatrixWorld(true)
+
+  // Hands on the rim
+  const hl = handWorld(rig, 'L')
+  const hr = handWorld(rig, 'R')
+  // The rig names limbs by X sign (armL is at −X = the driver's RIGHT hand).
+  const rimMinusX = seatRig.gripR.clone().add(new THREE.Vector3(A.seat.x, A.seat.y, A.seat.z))
+  const rimPlusX = seatRig.gripL.clone().add(new THREE.Vector3(A.seat.x, A.seat.y, A.seat.z))
+  check('driver hand (right, −X) on the rim', hl.distanceTo(rimMinusX) < 0.03,
+    `${fmt(hl.distanceTo(rimMinusX) * 100, 1)} cm from its grip`)
+  check('driver hand (left, +X) on the rim', hr.distanceTo(rimPlusX) < 0.03,
+    `${fmt(hr.distanceTo(rimPlusX) * 100, 1)} cm from its grip`)
+
+  // Body fits the cabin
+  const box = new THREE.Box3().setFromObject(rig.group)
+  const size = box.getSize(new THREE.Vector3())
+  check('head clears the roof', box.max.y < 1.36, `top of head at y=${fmt(box.max.y)} (roof 1.49, headliner ~1.38)`)
+  check('feet above the floor', box.min.y > 0.08, `lowest point y=${fmt(box.min.y)}`)
+  const hipsW = rig.hips.getWorldPosition(new THREE.Vector3())
+  check('pelvis on the cushion', hipsW.y > 0.6 && hipsW.y < 0.68,
+    `hip pivot y=${fmt(hipsW.y)} (cushion top 0.53 + thigh radius)`)
+  check('knees stay behind the dash', box.max.z < 0.62, `front of body z=${fmt(box.max.z)} (dash 0.6)`)
+  check('body inside the cabin width', box.min.x > 0.1 && box.max.x < 0.75,
+    `x ${fmt(box.min.x)}..${fmt(box.max.x)}`)
+  console.log(`       body box: x ${fmt(box.min.x)}..${fmt(box.max.x)}  y ${fmt(box.min.y)}..${fmt(box.max.y)}  z ${fmt(box.min.z)}..${fmt(box.max.z)}  (${fmt(size.y)} m tall seated)`)
+
+  // Reach for the START button
+  applySeatPose(rig, { blend: 1, tuck: 0, reach: 1, twist: 0, steer: 0, lean: 0.4 }, seatRig)
+  carRoot.updateMatrixWorld(true)
+  const hr2 = handWorld(rig, 'L')
+  const btn = new THREE.Vector3(A.starter.x, A.starter.y, A.starter.z)
+  const d = hr2.distanceTo(btn)
+  check('right hand reaches the START button', d < 0.05, `${fmt(d * 100, 1)} cm from the button`)
+
+  // The hands turn with the wheel (steer 90°): they must rotate about the axis.
+  applySeatPose(rig, { blend: 1, tuck: 0, reach: 0, twist: 0, steer: 1.2, lean: 0.06 }, seatRig)
+  carRoot.updateMatrixWorld(true)
+  const hl3 = handWorld(rig, 'L')
+  const centre = new THREE.Vector3(A.steer.x, A.steer.y, A.steer.z)
+  const r0 = hl.distanceTo(centre)
+  const r1 = hl3.distanceTo(centre)
+  check('hands ride the rim while steering', Math.abs(r1 - r0) < 0.03 && hl3.distanceTo(hl) > 0.05,
+    `rim distance ${fmt(r0)} → ${fmt(r1)}, hand moved ${fmt(hl3.distanceTo(hl) * 100, 1)} cm`)
+}
+
+// =========================================================================
+// 2. CAR PHYSICS
+// =========================================================================
+console.log('\n2. car physics (1/60 s fixed steps, flat ground)')
+{
+  const flat = () => 0
+  const mk = () => new Car(mockRig())
+  const DT = 1 / 60
+
+  const car = mk()
+  car.placeAt(0, 0, 0, flat)
+  // Engine off: full throttle must do nothing.
+  for (let i = 0; i < 120; i++) car.step(DT, { throttle: 1, steer: 0, handbrake: false }, [], flat)
+  check('engine off ignores the throttle', Math.abs(car.speed) < 1e-6 && car.z === 0, `speed ${fmt(car.speed)}`)
+
+  car.engineOn = true
+  let t100 = null
+  for (let i = 0; i < 60 * 20; i++) {
+    car.step(DT, { throttle: 1, steer: 0, handbrake: false }, [], flat)
+    if (t100 === null && car.speed * 3.6 >= 100) t100 = (i + 1) * DT
+  }
+  console.log(`       0-100 km/h in ${t100 === null ? 'n/a' : fmt(t100, 2)} s, top speed ${fmt(car.speed * 3.6, 1)} km/h after 20 s`)
+  check('accelerates to 100 km/h', t100 !== null && t100 < 12, `${fmt(t100, 2)} s`)
+  check('top speed is capped at the config max', car.speed <= CONFIG.car.maxSpeed + 1e-6,
+    `${fmt(car.speed * 3.6, 1)} km/h vs ${fmt(CONFIG.car.maxSpeed * 3.6, 1)} km/h cap`)
+
+  // Braking from 100 km/h
+  const brakeCar = mk()
+  brakeCar.placeAt(0, 0, 0, flat)
+  brakeCar.engineOn = true
+  brakeCar.speed = 100 / 3.6
+  const z0 = brakeCar.z
+  let t = 0
+  while (Math.abs(brakeCar.speed) > 0.2 && t < 20) {
+    brakeCar.step(DT, { throttle: -1, steer: 0, handbrake: false }, [], flat)
+    t += DT
+  }
+  const stopDist = brakeCar.z - z0
+  console.log(`       100-0 km/h: ${fmt(t, 2)} s over ${fmt(stopDist, 1)} m`)
+  check('brakes to a stop', t < 6 && stopDist > 3 && stopDist < 90, `${fmt(stopDist, 1)} m`)
+
+  // Turning circle at 15 m/s with full lock
+  const tc = mk()
+  tc.placeAt(0, 0, 0, flat)
+  tc.engineOn = true
+  tc.speed = 15
+  let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9
+  for (let i = 0; i < 60 * 6; i++) {
+    tc.step(DT, { throttle: 0, steer: 1, handbrake: false }, [], flat)
+    minX = Math.min(minX, tc.x); maxX = Math.max(maxX, tc.x)
+    minZ = Math.min(minZ, tc.z); maxZ = Math.max(maxZ, tc.z)
+  }
+  const diameter = Math.max(maxX - minX, maxZ - minZ)
+  console.log(`       full-lock circle at 15 m/s: ~${fmt(diameter, 1)} m across`)
+  check('steers in a sane turning circle', diameter > 8 && diameter < 45, `${fmt(diameter, 1)} m`)
+
+  // Reverse
+  const rc = mk()
+  rc.placeAt(0, 0, 0, flat)
+  rc.engineOn = true
+  for (let i = 0; i < 60 * 5; i++) rc.step(DT, { throttle: -1, steer: 0, handbrake: false }, [], flat)
+  check('reverses', rc.speed < -2 && rc.z < -1, `speed ${fmt(rc.speed, 1)} m/s, z ${fmt(rc.z, 1)}`)
+
+  // Collision: a building box dead ahead must stop it
+  const cc = mk()
+  cc.placeAt(0, 0, 0, flat)
+  cc.engineOn = true
+  const wall = { minX: -5, maxX: 5, minZ: 8, maxZ: 12, height: 10 }
+  for (let i = 0; i < 60 * 6; i++) cc.step(DT, { throttle: 1, steer: 0, handbrake: false }, [wall], flat)
+  check('stops at a wall instead of driving through it', cc.z < 8 - CONFIG.car.bodyRadius + 0.05 && Math.abs(cc.speed) < 3,
+    `stopped at z=${fmt(cc.z)} (wall at 8), speed ${fmt(cc.speed, 1)} m/s`)
+}
+
+// =========================================================================
+// 3. ENTER SEQUENCE
+// =========================================================================
+console.log('\n3. get-in choreography (real CarEntry + real Character)')
+{
+  const DT = 1 / 60
+  const flat = () => 0
+  const cols = []
+  const char = new Character('Driver', 0x2e7d6b, cols, flat, null)
+  const rig = mockRig()
+  const car = new Car(rig)
+  const scene = new THREE.Scene()
+  car.placeAt(0, 0, 0, flat)
+  scene.add(rig.root)
+  scene.add(char.group)
+
+  // Start 2 m away from the driver's door, on the kerb side.
+  char.spawn(A.seat.x + 3.4, A.seat.z, Math.PI)
+
+  const entry = new CarEntry()
+  const seen = []
+  let engineAt = null
+  entry.onEngineStart = () => { engineAt = t }
+  entry.startEnter({ car, char, scene, ground: flat })
+
+  let t = 0
+  let drivingAt = null
+  let peakTop = -9
+  let peakZ = -9
+  const _bb = new THREE.Box3()
+  for (let i = 0; i < 60 * 12; i++) {
+    entry.update(DT, { steer: 0 })
+    car.step(DT, { throttle: 0, steer: 0, handbrake: true }, cols, flat)
+    t += DT
+    // Clearance through the whole climb: nothing may go through the roof
+    // (headliner ~1.38) or the dash (z = 0.6) while getting in.
+    if (entry.phase === 'climb' || entry.phase === 'settle') {
+      rig.root.updateMatrixWorld(true)
+      _bb.setFromObject(char.group)
+      // Only where the cabin actually is: outside the sill (x > 0.6) the
+      // character is in the open doorway, with no roof or dash overhead.
+      const rootX = char.group.position.x + A.seat.x
+      if (rootX < 0.62) {
+        if (_bb.max.z > peakZ) {
+          peakZ = _bb.max.z
+          if (process.env.TRACE) {
+            const parts = ['head', 'chest', 'handL', 'handR', 'footL', 'footR', 'shinL', 'shinR', 'legL', 'legR']
+            const off = parts.map((k) => `${k} z=${fmt(char.rig[k].getWorldPosition(new THREE.Vector3()).z, 2)} y=${fmt(char.rig[k].getWorldPosition(new THREE.Vector3()).y, 2)}`).join(' | ')
+            console.log(`        z peak ${fmt(_bb.max.z)} at t=${fmt(t, 2)} rootX=${fmt(rootX, 2)} rootZ=${fmt(char.group.position.z, 2)} tuck=${fmt(entry.poseParams.tuck, 2)}\n        ${off}`)
+            const tp = new THREE.Vector3(0.158, 0.977, 0.3665)
+            char.group.localToWorld(tp)
+            console.log('        target world', tp.x.toFixed(2), tp.y.toFixed(2), tp.z.toFixed(2),
+              ' shoulderR', char.rig.armR.getWorldPosition(new THREE.Vector3()).toArray().map((n) => n.toFixed(2)).join(','),
+              ' blend', entry.poseParams.blend.toFixed(2))
+          }
+        }
+        peakTop = Math.max(peakTop, _bb.max.y - car.y)
+      }
+    }
+    if (seen[seen.length - 1] !== entry.phase) seen.push(entry.phase)
+    if (entry.driving && drivingAt === null) drivingAt = t
+    if (entry.phase === 'ready' && t > drivingAt + 0.2) break
+  }
+  console.log('       phases: ' + seen.join(' → '))
+  check('plays every beat in order',
+    seen.join(',') === 'door,climb,settle,close,reach,twist,wheel,ready', seen.join(' → '))
+  check('engine starts during the key twist', engineAt !== null && engineAt < drivingAt,
+    `engine at ${fmt(engineAt, 2)} s, ready at ${fmt(drivingAt, 2)} s`)
+  check('whole sequence under 5 s', drivingAt !== null && drivingAt < 5, `${fmt(drivingAt, 2)} s`)
+  check('door is shut when driving starts', Math.abs(car.doorOpen) < 1e-6, `door ${fmt(car.doorOpen)}`)
+  check('driver is parented to the seat', char.group.parent === rig.seat,
+    `parent=${char.group.parent === rig.seat ? 'seat' : 'not seat'}`)
+  check('rig is in the seated pose', entry.poseParams.blend > 0.99, `blend ${fmt(entry.poseParams.blend, 2)}`)
+  check('head clears the roof while climbing in', peakTop < 1.38, `peak body top y=${fmt(peakTop)} (headliner 1.38)`)
+  check('nothing pokes past the dashboard while climbing in', peakZ < 0.62, `peak z=${fmt(peakZ)} (dash 0.6)`)
+
+  // Where is the character now, in world space, vs the driver's seat?
+  char.group.updateWorldMatrix(true, false)
+  const seatWorld = rig.seat.getWorldPosition(new THREE.Vector3())
+  const charWorld = char.group.getWorldPosition(new THREE.Vector3())
+  check('sits at the seat anchor', seatWorld.distanceTo(charWorld) < 1e-6,
+    `${fmt(seatWorld.distanceTo(charWorld) * 100, 3)} cm off`)
+
+  // Now drive: full throttle for 3 s and check the car + the driver move.
+  const startZ = car.z
+  for (let i = 0; i < 60 * 3; i++) {
+    entry.update(DT, { steer: 0 })
+    car.step(DT, { throttle: 1, steer: 0, handbrake: false }, cols, flat)
+  }
+  char.group.updateWorldMatrix(true, false)
+  const drove = car.z - startZ
+  check('driving moves the car', drove > 10, `${fmt(drove, 1)} m in 3 s, ${fmt(car.speed * 3.6, 1)} km/h`)
+  const seatAfter = rig.seat.getWorldPosition(new THREE.Vector3())
+  const charAfter = char.group.getWorldPosition(new THREE.Vector3())
+  check('driver rides along with the car', seatAfter.distanceTo(charAfter) < 1e-6)
+
+  // --- and back out ---
+  const back = []
+  entry.startExit({ car, char, scene, ground: flat })
+  let t2 = 0
+  for (let i = 0; i < 60 * 8; i++) {
+    entry.update(DT, { steer: 0 })
+    car.step(DT, { throttle: 0, steer: 0, handbrake: true }, cols, flat)
+    t2 += DT
+    if (back[back.length - 1] !== entry.phase) back.push(entry.phase)
+    if (entry.phase === 'idle') break
+  }
+  console.log('       exit phases: ' + back.join(' → '))
+  check('exit ends standing on the kerb',
+    entry.phase === 'idle' && char.group.parent === scene && !char.scripted, `phase ${entry.phase}`)
+  const wantX = car.x + CONFIG.car.standSpot.x * Math.cos(car.yaw) + CONFIG.car.standSpot.z * Math.sin(car.yaw)
+  const wantZ = car.z - CONFIG.car.standSpot.x * Math.sin(car.yaw) + CONFIG.car.standSpot.z * Math.cos(car.yaw)
+  const dx = Math.hypot(char.group.position.x - wantX, char.group.position.z - wantZ)
+  check('lands at the standing spot', dx < 0.15, `${fmt(dx * 100, 1)} cm off`)
+  check('seat pose fully released', entry.poseParams.blend < 0.001, `blend ${fmt(entry.poseParams.blend, 3)}`)
+  check('engine is off after getting out', !car.engineOn)
+}
+
+// =========================================================================
+// 4. THE GLB RIG ITSELF (parsed for real, pivots checked)
+// =========================================================================
+console.log('\n4. charger.glb rig (real GLB, real pivots)')
+{
+  globalThis.self = globalThis
+  globalThis.createImageBitmap = async () => ({ width: 1, height: 1, close() {} })
+  const file = fs.readFileSync(path.join(root, 'src/game/assets/car/charger.glb'))
+  const ab = file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength)
+  const gltf = await new Promise((res, rej) => new GLTFLoader().parse(ab, '', res, rej))
+  const built = buildCarRig(gltf.scene)
+  const rig = built.rig
+  rig.root.updateMatrixWorld(true)
+
+  const box = new THREE.Box3().setFromObject(rig.root)
+  const size = box.getSize(new THREE.Vector3())
+  console.log(`       car box: ${fmt(size.x, 2)} wide × ${fmt(size.y, 2)} tall × ${fmt(size.z, 2)} long (${built.geometries.length} geometries, ${built.materials.length} materials)`)
+  check('car is real Charger sized', size.x > 1.9 && size.x < 2.3 && size.z > 4.8 && size.z < 5.4 && size.y > 1.3 && size.y < 1.6,
+    `${fmt(size.x, 2)} × ${fmt(size.y, 2)} × ${fmt(size.z, 2)} m`)
+  check('sits on the ground plane', Math.abs(box.min.y) < 0.05, `lowest point y=${fmt(box.min.y)}`)
+  check('every part casts + receives shadows',
+    rig.root.getObjectsByProperty('castShadow', false).filter((o) => o.isMesh).length === 0)
+
+  // Door: opening must swing the rear edge OUTWARD (+X), not into the cabin.
+  const doorRear = () => {
+    rig.root.updateMatrixWorld(true)
+    const b = new THREE.Box3().setFromObject(rig.door)
+    return b
+  }
+  rig.door.rotation.y = 0
+  const shut = doorRear()
+  rig.door.rotation.y = CONFIG.car.anchors.doorOpen
+  const open = doorRear()
+  check('door opens outward', open.max.x > shut.max.x + 0.25,
+    `rear edge x ${fmt(shut.max.x)} → ${fmt(open.max.x)} at ${fmt(Math.abs(CONFIG.car.anchors.doorOpen) * 180 / Math.PI, 0)}°`)
+
+  // Steering: the wheel must spin about its own (tilted) axis, not orbit.
+  rig.door.rotation.y = 0
+  const steerCentre = new THREE.Vector3(CONFIG.car.anchors.steer.x, CONFIG.car.anchors.steer.y, CONFIG.car.anchors.steer.z)
+  const wheelBox = () => {
+    rig.root.updateMatrixWorld(true)
+    return new THREE.Box3().setFromObject(rig.steer.parent)
+  }
+  rig.steer.rotation.z = 0
+  const before = wheelBox().getCenter(new THREE.Vector3())
+  rig.steer.rotation.z = 1.0
+  const after = wheelBox().getCenter(new THREE.Vector3())
+  check('steering wheel spins in place', before.distanceTo(steerCentre) < 0.06 && after.distanceTo(steerCentre) < 0.06,
+    `centre drift ${fmt(before.distanceTo(steerCentre) * 100, 1)} cm / ${fmt(after.distanceTo(steerCentre) * 100, 1)} cm`)
+  rig.steer.rotation.z = 0
+
+  // Wheels: each pivot sits at its own tyre centre (so spin/steer look right).
+  const wbox = (w) => { rig.root.updateMatrixWorld(true); return new THREE.Box3().setFromObject(w.pivot) }
+  const w0 = rig.wheels[0]
+  const wc = wbox(w0).getCenter(new THREE.Vector3())
+  check('wheel pivot at the tyre centre', wc.distanceTo(w0.pivot.position) < 0.02,
+    `${fmt(wc.distanceTo(w0.pivot.position) * 100, 1)} cm off`)
+  check('four wheels, two of them steering', rig.wheels.length === 4 && rig.wheels.filter((w) => w.front).length === 2)
+  const spinBox = (a) => { w0.spin.rotation.x = a; rig.root.updateMatrixWorld(true); return new THREE.Box3().setFromObject(w0.pivot) }
+  const s0 = spinBox(0), s1 = spinBox(0.6)
+  check('wheel spins about its axle', s0.getCenter(new THREE.Vector3()).distanceTo(s1.getCenter(new THREE.Vector3())) < 0.02)
+
+  // Hand grips: on the rim, above the hub (10-and-2), not inside the wheel.
+  const gl = rig.gripL.distanceTo(steerCentre)
+  const gr = rig.gripR.distanceTo(steerCentre)
+  check('grips are on the rim radius', Math.abs(gl - CONFIG.car.anchors.steerRim) < 0.01 && Math.abs(gr - CONFIG.car.anchors.steerRim) < 0.01,
+    `L ${fmt(gl)} m, R ${fmt(gr)} m vs rim ${CONFIG.car.anchors.steerRim}`)
+  check('grips are above the hub (10-and-2)', rig.gripL.y > CONFIG.car.anchors.steer.y + 0.03 && rig.gripR.y > CONFIG.car.anchors.steer.y + 0.03,
+    `y ${fmt(rig.gripL.y)} / ${fmt(rig.gripR.y)} vs hub ${CONFIG.car.anchors.steer.y}`)
+}
+
+console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECK(S) FAILED'}`)
+process.exit(failures === 0 ? 0 : 1)

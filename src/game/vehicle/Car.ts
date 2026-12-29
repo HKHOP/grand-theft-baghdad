@@ -1,0 +1,252 @@
+import * as THREE from 'three'
+import { CONFIG } from '../config'
+import type { BoxCollider } from '../world/types'
+import type { CarRig } from './CarModel'
+
+/** Driving inputs (keyboard / stick / touch all funnel into this). */
+export interface CarInput {
+  /** -1 brake/reverse … +1 full throttle */
+  throttle: number
+  /** -1 full left … +1 full right */
+  steer: number
+  handbrake: boolean
+}
+
+const C = CONFIG.car
+
+/**
+ * Arcade car: a bicycle model with speed-sensitive steering, drag and
+ * circle-vs-box collisions against the streamed world colliders. The body
+ * sits on four ground samples (pitch/roll follow the terrain) and leans a
+ * little under cornering and braking so it does not feel like a brick.
+ *
+ * Purely simulated state — no rendering concerns — so a headless harness
+ * can step it and assert speeds/turning radii (scripts/test-car.mjs).
+ */
+export class Car {
+  x = 0
+  y = 0
+  z = 0
+  /** Heading; forward = (sin yaw, cos yaw) — same convention as Character. */
+  yaw = 0
+  /** Signed forward speed in m/s. */
+  speed = 0
+  /** Front-wheel angle in rad (+ = wheels point left). */
+  steerAngle = 0
+  engineOn = false
+  /** Door opening 0 (shut) … 1 (fully open) — driven by the entry script. */
+  doorOpen = 0
+  /** Accumulated wheel roll angle (rad) for the tyre meshes. */
+  wheelSpin = 0
+
+  private roll = 0
+  private pitch = 0
+  private leanRoll = 0
+  private leanPitch = 0
+  /** Box the world uses to keep pedestrians out of the car (see footBox()). */
+  private footBoxes: BoxCollider[]
+
+  constructor(public rig: CarRig) {
+    this.footBoxes = C.footprint.map(() => ({
+      minX: 0, maxX: 0, minZ: 0, maxZ: 0, height: 1.45, kind: 'prop',
+    }))
+  }
+
+  get forwardX() { return Math.sin(this.yaw) }
+  get forwardZ() { return Math.cos(this.yaw) }
+
+  placeAt(x: number, z: number, yaw: number, ground: (x: number, z: number) => number) {
+    this.x = x
+    this.z = z
+    this.yaw = yaw
+    this.speed = 0
+    this.steerAngle = 0
+    this.y = ground(x, z)
+    this.rig.root.position.set(this.x, this.y, this.z)
+    this.rig.root.rotation.set(0, yaw, 0)
+  }
+
+  /** World position of a car-local point (x left, y up, z forward). */
+  toWorld(lx: number, ly: number, lz: number, out: THREE.Vector3) {
+    const s = Math.sin(this.yaw), c = Math.cos(this.yaw)
+    return out.set(this.x + lx * c + lz * s, this.y + ly, this.z - lx * s + lz * c)
+  }
+  worldYaw() { return this.yaw }
+
+  /** Advance one fixed step. */
+  step(
+    dt: number,
+    input: CarInput,
+    colliders: readonly BoxCollider[],
+    ground: (x: number, z: number) => number,
+  ) {
+    const canDrive = this.engineOn
+    const throttle = canDrive ? clamp(input.throttle, -1, 1) : 0
+    const steerIn = clamp(input.steer, -1, 1)
+
+    // --- longitudinal ----------------------------------------------------
+    if (throttle > 0) {
+      // Braking out of reverse first, then accelerating forward.
+      this.speed += (this.speed < -0.4 ? C.brake : C.accel) * throttle * dt
+    } else if (throttle < 0) {
+      this.speed += (this.speed > 0.4 ? C.brake : C.accel * 0.55) * throttle * dt
+    } else {
+      // Coasting: engine braking pulls the speed to zero, never past it.
+      const d = C.engineBrake * dt
+      this.speed = Math.abs(this.speed) <= d ? 0 : this.speed - Math.sign(this.speed) * d
+    }
+    // Quadratic air drag + handbrake / parked.
+    this.speed -= this.speed * Math.abs(this.speed) * C.drag * dt
+    if (input.handbrake || !canDrive) {
+      const d = C.handbrake * dt
+      this.speed = Math.abs(this.speed) <= d ? 0 : this.speed - Math.sign(this.speed) * d
+    }
+    this.speed = clamp(this.speed, -C.maxReverse, C.maxSpeed)
+
+    // --- steering: speed-sensitive lock, rate-limited toward the target ---
+    const lock = C.steerMax / (1 + Math.abs(this.speed) * C.steerFade)
+    const target = -steerIn * lock // +steerIn = steer right = yaw decreases
+    const rate = Math.abs(target) > Math.abs(this.steerAngle) ? C.steerRate : C.steerReturn
+    this.steerAngle += clamp(target - this.steerAngle, -rate * dt, rate * dt)
+
+    // --- bicycle model: heading follows the wheel angle while rolling -----
+    const grip = C.grip * (input.handbrake ? 0.45 : 1)
+    const yawRate = (this.speed / C.wheelBase) * Math.tan(this.steerAngle) * grip
+    this.yaw += yawRate * dt
+
+    const px = this.x, pz = this.z
+    this.x += this.forwardX * this.speed * dt
+    this.z += this.forwardZ * this.speed * dt
+
+    // --- world collisions: three circles along the car's spine -----------
+    const hit = this.resolveCollisions(colliders)
+    if (hit) {
+      // Bleed speed off the wall: a straight-on hit stops the car, a graze
+      // only scrubs it (measured from how much of the motion was cancelled).
+      const moved = Math.hypot(this.x - px, this.z - pz)
+      const wanted = Math.abs(this.speed) * dt
+      if (wanted > 1e-6) {
+        const keep = clamp(moved / wanted, 0, 1)
+        this.speed *= keep * keep
+      }
+    }
+
+    // --- ground follow: 4 wheel samples → ride height, pitch, roll --------
+    const s = Math.sin(this.yaw), c = Math.cos(this.yaw)
+    const wb = C.wheelBase
+    const track = 1.7
+    const sample = (lx: number, lz: number) => ground(this.x + lx * c + lz * s, this.z - lx * s + lz * c)
+    const hFL = sample(track / 2, wb / 2), hFR = sample(-track / 2, wb / 2)
+    const hRL = sample(track / 2, -wb / 2), hRR = sample(-track / 2, -wb / 2)
+    const targetY = (hFL + hFR + hRL + hRR) / 4
+    const targetPitch = Math.atan2((hFL + hFR) / 2 - (hRL + hRR) / 2, wb)
+    const targetRoll = Math.atan2((hFL + hRL) / 2 - (hFR + hRR) / 2, track)
+    const k = 1 - Math.exp(-14 * dt)
+    this.y += (targetY - this.y) * k
+    this.pitch += (targetPitch - this.pitch) * k
+    this.roll += (targetRoll - this.roll) * k
+
+    // Suspension feel: lean out of corners, nose down under braking.
+    const leanR = clamp(-yawRate * this.speed * 0.045, -0.075, 0.075)
+    const leanP = clamp(-throttle * 0.012 + (this.speed > 0 ? 0 : 0), -0.05, 0.05)
+    const kl = 1 - Math.exp(-6 * dt)
+    this.leanRoll += (leanR - this.leanRoll) * kl
+    this.leanPitch += (leanP - this.leanPitch) * kl
+
+    // --- wheels + rig transforms ------------------------------------------
+    // Rolling distance → tyre rotation (they are round, so the radius is
+    // the wheel height /2 measured from the mesh: ~0.373 m).
+    this.wheelSpin += (this.speed * dt) / 0.373
+    this.syncRig()
+  }
+
+  /** Move every rigid part to the current pose (cheap; called every step). */
+  syncRig() {
+    const r = this.rig
+    r.root.position.set(this.x, this.y, this.z)
+    r.root.rotation.set(0, this.yaw, 0)
+    r.tilt.rotation.set(-this.pitch - this.leanPitch, 0, this.roll + this.leanRoll)
+    r.door.rotation.y = C.anchors.doorOpen * this.doorOpen
+    r.steer.rotation.z = this.steerAngle * 2.4 // wheel turns faster than the road wheels
+    for (const w of r.wheels) {
+      w.pivot.rotation.y = w.front ? this.steerAngle : 0
+      w.spin.rotation.x = this.wheelSpin
+    }
+  }
+
+  /**
+   * Push the car out of any world box it is overlapping and report whether
+   * it touched anything. Circles (not boxes) keep corner slides smooth.
+   */
+  private resolveCollisions(colliders: readonly BoxCollider[]): boolean {
+    const R = C.bodyRadius
+    const s = Math.sin(this.yaw), c = Math.cos(this.yaw)
+    let touched = false
+    for (let iter = 0; iter < 2; iter++) {
+      let worst = 0
+      let nx = 0, nz = 0
+      for (const off of C.footprint) {
+        // Circle centre for a spine point at `off` metres along forward.
+        const cx = this.x + s * off
+        const cz = this.z + c * off
+        for (const b of colliders) {
+          const base = b.base ?? 0
+          if (this.y + 1.4 < base || this.y > b.height) continue
+          const qx = clamp(cx, b.minX, b.maxX)
+          const qz = clamp(cz, b.minZ, b.maxZ)
+          let dx = cx - qx, dz = cz - qz
+          let d = Math.hypot(dx, dz)
+          if (d >= R) continue
+          let pen: number
+          if (d < 1e-6) {
+            // Centre inside the box: exit through the nearest face.
+            const dl = cx - b.minX, dr = b.maxX - cx
+            const db = cz - b.minZ, df = b.maxZ - cz
+            const m = Math.min(dl, dr, db, df)
+            pen = R + m
+            if (m === dl) { dx = -1; dz = 0 }
+            else if (m === dr) { dx = 1; dz = 0 }
+            else if (m === db) { dx = 0; dz = -1 }
+            else { dx = 0; dz = 1 }
+          } else {
+            pen = R - d
+            dx /= d; dz /= d
+          }
+          if (pen > worst) { worst = pen; nx = dx; nz = dz }
+        }
+      }
+      if (worst <= 1e-4) break
+      touched = true
+      this.x += nx * worst
+      this.z += nz * worst
+      // Kill the velocity component into the wall (so it slides along it).
+      const into = Math.abs(Math.sin(this.yaw) * nx + Math.cos(this.yaw) * nz)
+      if (into > 0.7) this.speed *= 0.15 // head-on: nearly stopped
+      else this.speed *= 0.72
+    }
+    return touched
+  }
+
+  /**
+   * Pedestrian-blocking boxes for this car's current pose (updated per
+   * frame by the Cars manager and appended to the world collider list, so
+   * a parked car is solid to anyone on foot).
+   */
+  updateFootBoxes(): BoxCollider[] {
+    const s = Math.sin(this.yaw), c = Math.cos(this.yaw)
+    const R = C.bodyRadius
+    for (let i = 0; i < C.footprint.length; i++) {
+      const cx = this.x + s * C.footprint[i]
+      const cz = this.z + c * C.footprint[i]
+      const box = this.footBoxes[i]
+      box.minX = cx - R; box.maxX = cx + R
+      box.minZ = cz - R; box.maxZ = cz + R
+      box.height = this.y + 1.42
+      box.base = Math.max(0, this.y - 0.1)
+    }
+    return this.footBoxes
+  }
+  get footColliders(): readonly BoxCollider[] { return this.footBoxes }
+}
+
+const clamp = THREE.MathUtils.clamp

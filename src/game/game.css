@@ -254,6 +254,33 @@
   width: calc(76 * var(--ts)); height: calc(76 * var(--ts)); font-size: calc(13 * var(--ts));
   background: rgba(255, 180, 77, 0.42); border-color: rgba(255, 196, 107, 0.82);
 }
+/* Context action (get in / out of the car): only shown when it applies. */
+.tbtn-enter {
+  width: calc(76 * var(--ts)); height: calc(76 * var(--ts)); font-size: calc(11 * var(--ts));
+  background: rgba(47, 147, 232, 0.55); border-color: rgba(150, 210, 255, 0.90);
+  display: none; padding: 0 calc(6 * var(--ts)); line-height: 1.05;
+}
+.tbtn-enter.show { display: block; }
+
+/* ---------- Vehicle interaction prompt + engine/start readout ---------- */
+.veh-prompt {
+  position: absolute; left: 50%; bottom: calc(112 * var(--ts)); transform: translate(-50%, 8px);
+  z-index: 14; pointer-events: none; opacity: 0; transition: opacity 0.16s ease, transform 0.16s ease;
+  display: flex; align-items: center; gap: calc(9 * var(--ts));
+  font: 700 calc(13 * var(--ts)) / 1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  letter-spacing: 0.06em; text-transform: uppercase; color: #f4f8ff; white-space: nowrap;
+  background: rgba(8, 10, 14, 0.66); padding: calc(7 * var(--ts)) calc(12 * var(--ts));
+  border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+.veh-prompt.show { opacity: 1; transform: translate(-50%, 0); }
+.veh-prompt kbd {
+  font: 800 calc(11 * var(--ts)) / 1 inherit; letter-spacing: 0.04em;
+  background: #ffb44d; color: #241304; border-radius: calc(4 * var(--ts));
+  padding: calc(4 * var(--ts)) calc(7 * var(--ts)); text-shadow: none;
+}
+.veh-prompt .veh-name { opacity: 0.72; font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { .veh-prompt { transition: none; } }
 
 @media (prefers-reduced-motion: reduce) {
   .hud *, .touch-controls * { animation: none !important; transition: none !important; }

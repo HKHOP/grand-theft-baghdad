@@ -10,6 +10,7 @@ export class TouchControls {
   private disposers: Array<() => void> = []
   private knob: HTMLDivElement
   private runBtn: HTMLButtonElement
+  private enterBtn: HTMLButtonElement
   private joyId: number | null = null
 
   constructor(container: HTMLElement, private input: InputManager) {
@@ -18,6 +19,7 @@ export class TouchControls {
     this.root.innerHTML = `
       <div class="joy-base"><div class="joy-knob"></div></div>
       <div class="touch-btns">
+        <button class="tbtn tbtn-enter" aria-label="Enter vehicle">IN</button>
         <button class="tbtn tbtn-run" aria-label="Run">RUN</button>
         <button class="tbtn tbtn-jump" aria-label="Jump">JUMP</button>
       </div>`
@@ -72,8 +74,35 @@ export class TouchControls {
     on(jumpBtn, 'pointercancel', endJump)
     on(jumpBtn, 'pointerleave', endJump)
 
+    // Context action (get in / out of a car) — the same edge the desktop F
+    // and the pad's Y raise, so all three devices share one code path.
+    this.enterBtn = this.root.querySelector('.tbtn-enter') as HTMLButtonElement
+    on(this.enterBtn, 'pointerdown', (e) => {
+      e.preventDefault()
+      this.input.touch.interactQueued = true
+      this.enterBtn.classList.add('active')
+    })
+    const endEnter = () => this.enterBtn.classList.remove('active')
+    on(this.enterBtn, 'pointerup', endEnter)
+    on(this.enterBtn, 'pointercancel', endEnter)
+    on(this.enterBtn, 'pointerleave', endEnter)
+
     // Buttons must never trigger canvas camera-drag or text selection.
     this.root.addEventListener('contextmenu', (e) => e.preventDefault())
+  }
+
+  /**
+   * Show/hide the context action button. `label` is the button text
+   * ("ENTER"/"EXIT") or null to hide it — it only ever appears when there
+   * is something to interact with, so it never clutters the pad.
+   */
+  setAction(label: string | null) {
+    if (!label) {
+      this.enterBtn.classList.remove('show')
+      return
+    }
+    if (this.enterBtn.textContent !== label) this.enterBtn.textContent = label
+    this.enterBtn.classList.add('show')
   }
 
   /** Hide and release controls while paused / for disposal. */
@@ -82,6 +111,7 @@ export class TouchControls {
       this.joyId = null
       this.input.touch.x = 0; this.input.touch.y = 0
       this.input.touch.run = false; this.input.touch.jumpHeld = false; this.input.touch.jumpQueued = false
+      this.input.touch.interactQueued = false
       this.knob.style.transform = 'translate(-50%, -50%)'
       this.runBtn.classList.remove('active')
     }

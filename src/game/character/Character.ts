@@ -2,13 +2,17 @@ import * as THREE from 'three'
 import { CONFIG } from '../config'
 import { buildCharacter, type CharacterRig } from './buildCharacter'
 import { buildBodySegments, findWorstPenetration, type BodySegment } from './bodyCollision'
+import { applySeatPose, makeSeatRig, type SeatPoseParams, type SeatRig } from './seatPose'
 import type { BoxCollider } from '../world/types'
 
 export interface NetworkPose {
   x: number; y: number; z: number; yaw: number; speed: number; grounded: boolean; run: boolean
   /** Camera look direction so remote avatars' heads track their own view. */
   camYaw?: number; camPitch?: number
+  /** True while a vehicle owns this body: the receiver seats it in the car. */
+  seated?: boolean
 }
+const _posePos = new THREE.Vector3()
 
 const P = CONFIG.player
 const V = CONFIG.world.bound
@@ -141,6 +145,13 @@ export class Character {
   // the limbs/ankles snap on landing. Held constant through the blend.
   private airVyLatch = 0
   private airFallLatch = 0
+
+  // --- scripted vehicle seat (see seatPose.ts) ---
+  /** True while a vehicle owns this body: step() is not used and the
+   *  scripted transform must not be shoved by body-part collision. */
+  scripted = false
+  private seatParams: SeatPoseParams = { blend: 0, tuck: 0, reach: 0, twist: 0, steer: 0, lean: 0 }
+  private seatRig: SeatRig | null = null
   private descentRate = 0 // constant speed for the current step-down (m/s)
   private netGrounded = true
 
@@ -826,11 +837,15 @@ export class Character {
   }
 
   pose(): NetworkPose {
+    // World position, not the group's local one: while seated the group is
+    // parented to the car's seat anchor and its local position is the seat.
+    const wp = this.group.getWorldPosition(_posePos)
     const p: NetworkPose = {
-      x: this.position.x, y: this.position.y, z: this.position.z,
+      x: wp.x, y: wp.y, z: wp.z,
       yaw: this.yaw, speed: this.speed, grounded: this.grounded, run: this.running,
     }
     if (this.camLook) { p.camYaw = this.camLookYaw; p.camPitch = this.camLookPitch }
+    if (this.scripted && this.seatParams.blend > 0.5) p.seated = true
     return p
   }
 
@@ -1480,7 +1495,7 @@ export class Character {
     // Core segments push the root out; limb segments bend their joints
     // away (Jacobian-transpose solve). Runs after all pose code, every
     // frame the pose is rebuilt — corrections are re-derived each frame.
-    this.resolveSegmentClipping()
+    if (!this.scripted) this.resolveSegmentClipping()
 
     // Rate-limit final joint angles: collision bends (and any other
     // pose component) must RELEASE smoothly over several frames when
@@ -1564,6 +1579,34 @@ export class Character {
       r.ankleL.rotation.x = clamp(curL + clamp(clamp(tgtL, -1.25, 1.25) - curL, -maxA, maxA), -1.25, 1.25)
       r.ankleR.rotation.x = clamp(curR + clamp(clamp(tgtR, -1.25, 1.25) - curR, -maxA, maxA), -1.25, 1.25)
     }
+
+    // --- scripted vehicle seat: the LAST word on joint angles -------------
+    // Runs after gait, collision bends, rate limits and the ankle pass, so
+    // the seated driver pose is never fought by the walking controller.
+    // `blend` is the mix factor, so getting in and out stays continuous.
+    if (this.seatParams.blend > 0.0005) {
+      if (!this.seatRig) this.seatRig = makeSeatRig()
+      applySeatPose(r, this.seatParams, this.seatRig)
+    }
+  }
+
+  /**
+   * Scripted vehicle pose: advance the rig (no physics, no gait) toward the
+   * seated driver described by `p`. The vehicle owns this character's
+   * transform while it is seated — the caller places `group` itself.
+   */
+  animateSeat(dt: number, p: SeatPoseParams) {
+    this.seatParams = p
+    this.speed = 0
+    this.velocity.set(0, 0, 0)
+    this.grounded = true
+    this.animate(dt, true)
+  }
+
+  /** Drop the scripted vehicle pose (a sequence was aborted / respawned). */
+  clearSeatPose() {
+    this.seatParams = { blend: 0, tuck: 0, reach: 0, twist: 0, steer: 0, lean: 0 }
+    this.scripted = false
   }
 
   private applyJointRateLimits(dt: number) {

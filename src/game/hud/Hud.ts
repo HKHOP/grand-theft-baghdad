@@ -63,6 +63,9 @@ export class Hud {
   private bannerSubEl: HTMLElement
   private subEl: HTMLElement
   private locationEl: HTMLElement
+  private promptEl: HTMLElement
+  private promptKeyEl: HTMLElement
+  private promptTextEl: HTMLElement
   private minimap: Minimap
 
   private clock = 0
@@ -101,6 +104,9 @@ export class Hud {
         <div class="radar-bars" aria-hidden="true"><i class="bar-hp"></i><i class="bar-ar"></i><i class="bar-sp"></i></div>
       </div>
       <div class="location"></div>
+      <div class="veh-prompt" aria-live="polite">
+        <kbd class="veh-key">F</kbd><span class="veh-text">Get in</span>
+      </div>
       <div class="subtitle" aria-live="polite"></div>`
     parent.appendChild(this.root)
 
@@ -112,6 +118,9 @@ export class Hud {
     this.bannerSubEl = q('.banner-sub')
     this.subEl = q('.subtitle')
     this.locationEl = q('.location')
+    this.promptEl = q('.veh-prompt')
+    this.promptKeyEl = q('.veh-key')
+    this.promptTextEl = q('.veh-text')
     const radarCanvas = q<HTMLCanvasElement>('.radar-map')
     this.minimap = new Minimap(radarCanvas, opts.map, CONFIG.hud.radarRange)
 
@@ -151,6 +160,22 @@ export class Hud {
       s.textContent = p.text
       el.appendChild(s)
     }
+  }
+
+  /**
+   * Context prompt (vehicle interaction). `key` is null to hide it; the
+   * same state is mirrored on the touch pad's action button by the caller.
+   */
+  setPrompt(key: string | null, text = '') {
+    if (!key) {
+      if (this.promptEl.classList.contains('show')) this.promptEl.classList.remove('show')
+      return
+    }
+    // Touch shows the label on the pad button itself — no keyboard glyph.
+    this.promptKeyEl.hidden = key === ''
+    if (key && this.promptKeyEl.textContent !== key) this.promptKeyEl.textContent = key
+    if (this.promptTextEl.textContent !== text) this.promptTextEl.textContent = text
+    if (!this.promptEl.classList.contains('show')) this.promptEl.classList.add('show')
   }
 
   // --- Per-frame update ----------------------------------------------------

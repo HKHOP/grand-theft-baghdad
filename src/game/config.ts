@@ -105,6 +105,76 @@ export const CONFIG = {
     inputRate: 30, // Hz (client -> host)
     interpolation: 10, // remote-avatar smoothing factor
   },
+  // --- Vehicles ---------------------------------------------------------
+  // Dodge Charger SRT Hellcat — src/game/assets/car/charger.glb.
+  // Car-local axes: +Z = FORWARD, +X = LEFT, +Y = up, origin on the ground
+  // midway between the wheels. Every number under `anchors` was measured
+  // from the mesh (bounds of the door / steering / seat / start button),
+  // so re-measure with scripts/measure-car.mjs if the GLB is ever swapped.
+  car: {
+    // --- getting in ------------------------------------------------------
+    // Prompt + interact reach, measured from the driver's door (car-local
+    // x = +1.06 is the door skin). Wide enough to grab it from the kerb
+    // side without having to hug the paint.
+    enterRange: 2.6,
+    // Where the driver stands to get in (car-local x,z) — just outside the
+    // open door, on the left. The rig walks itself there. Genuinely tunable.
+    standSpot: { x: 1.62, z: 0.18 },
+    // Sequence beat lengths in seconds (the whole enter is ~3.5 s).
+    seq: {
+      doorOpen: 0.55, // handle → door swings out
+      climbIn: 0.85, // step up, tuck, drop into the seat
+      settle: 0.2, // weight lands on the cushion
+      doorClose: 0.42, // pull the door shut
+      handToKey: 0.55, // right hand leaves the rim for the starter
+      keyTwist: 0.28, // press + twist → engine catches
+      handToWheel: 0.42, // hand returns to the rim
+      handOff: 0.28, // exit: hands back to the lap
+    },
+    // --- rig anchors (car-local metres, measured from the GLB) ----------
+    anchors: {
+      // Driver sits here: the character RIG ROOT is parented to this point
+      // (so y is negative — the root is at the pelvis when seated).
+      seat: { x: 0.39, y: -0.02, z: -0.03 },
+      // Left-front door hinge (front edge, vertical axis → rotation.y).
+      doorHinge: { x: 0.85, z: 0.86 },
+      doorOpen: -1.05, // rad; negative = swings OUT on the left-hand door
+      // Steering wheel: centre, rotation axis (unit) and rim radius.
+      steer: { x: 0.386, y: 0.903, z: 0.313 },
+      steerAxis: [0.001, -0.388, 0.922],
+      steerRim: 0.173,
+      // WHERE the hands grip the rim (degrees in the wheel plane, 0 = the
+      // 9 o'clock side / car-left, 90 = straight up): relaxed 10-and-2.
+      gripL: 24,
+      gripR: 156,
+      // The red START/STOP button on the dash, right of the column.
+      starter: { x: 0.175, y: 0.817, z: 0.453 },
+    },
+    // --- driving feel -----------------------------------------------------
+    maxSpeed: 46, // m/s forward (~165 km/h; arcade-tuned, the map is huge)
+    maxReverse: 11,
+    accel: 8.4, // m/s² at full throttle
+    brake: 18, // m/s² under braking
+    engineBrake: 3.4, // m/s² coasting drag (throttle off)
+    drag: 0.0016, // quadratic air drag coefficient (v²)
+    steerMax: 0.58, // rad of front-wheel lock at a standstill
+    steerFade: 0.011, // lock lost per m/s (speed-sensitive steering)
+    steerRate: 4.2, // rad/s toward the target steer angle
+    steerReturn: 6.5, // rad/s centring the wheels when the stick is released
+    wheelBase: 3.04, // m between axles (measured)
+    grip: 1.0, // lateral bite: how fast the heading follows the wheels
+    handbrake: 24, // m/s² of skid when Space is held
+    // Half-extents of the collision footprint (3 circles along the spine).
+    bodyRadius: 0.95,
+    footprint: [-1.55, 0, 1.55],
+    // Camera while driving (chase framing).
+    camDistance: 7.2,
+    camPitch: 0.24,
+    camEye: 1.15,
+    // Where each parked car starts (world x,z + heading). Near spawn so the
+    // Hellcat is the first thing you find.
+    spawns: [{ x: 16.5, z: 55, yaw: Math.PI * 0.92 }],
+  },
   hud: {
     radarRange: 110, // metres from the player to the radar edge (real-scale blocks)
     radarHz: 24, // radar redraw rate (2D canvas)

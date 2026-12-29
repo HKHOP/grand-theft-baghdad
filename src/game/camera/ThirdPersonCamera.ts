@@ -14,7 +14,7 @@ export function cameraRelativeWish(moveX: number, moveZ: number, yaw: number, ou
 
 /** Nearest ray/AABB hit distance within [0, maxT], or Infinity if clear.
  *  Colliders are ground-based boxes: x/z footprint, 0..height. */
-function rayBoxHit(
+export function rayBoxHit(
   ox: number, oy: number, oz: number,
   dx: number, dy: number, dz: number,
   maxT: number,

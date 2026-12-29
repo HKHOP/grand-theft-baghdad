@@ -37,6 +37,32 @@ Web-based 3D GTA-style game in Baghdad. Read this before touching code.
 - Slope affects walking: uphill slows (sampled ahead of body), downhill slight boost.
 - Foothold caution: speed/balance scale with margin to the nearest edge of the surface you're on — both laterally (beams, narrow widths) and longitudinally (short tread depth on steep stairs) — arms out + lean to centre when margins are small; wide/deep surfaces let you breeze at full speed.
 
+## Vehicle rules (cars)
+
+- `src/game/vehicle/` — `CarModel` (GLB → rig with real pivots), `Car`
+  (arcade physics), `CarEntry` (the get-in/get-out choreography), `Cars`
+  (manager + prompt + host-authoritative sync), `CarCamera` (chase view).
+  All tuning — including every rig anchor measured off the GLB — lives in
+  `CONFIG.car`.
+- Car-local axes: **+Z forward, +X LEFT, +Y up**, origin on the ground
+  between the wheels. The GLB ships body/door/steering/wheels as flat
+  siblings at the model origin, so `CarModel` re-pivots each articulated
+  part (door at its front hinge, steering on its tilted axis, every wheel
+  at its own tyre centre).
+- **The seated driver is a scripted pose, not physics**: `CarEntry` parents
+  the character rig to the car's `seat` anchor and `character/seatPose.ts`
+  poses it (hands IK-solved onto the steering rim and the dash START
+  button). Never drive the character with `step()` while seated.
+- Rig naming: `armL` sits at local −X, `armR` at +X — with the body facing
+  +Z that makes the rig's `armL` the driver's **right** hand. Hand/limb
+  targets follow the physical side, not the label.
+- Entering a car is a beat sequence: door → climb in → settle → door shut →
+  hand to START → key twist (engine catches) → hand back on the rim →
+  driving. Timings are `CONFIG.car.seq`.
+- Wired through `protocol.ts` (`cars` in snapshots, `drive`/`interact` in
+  client input). In a room the host owns the cars; clients replay the
+  snapshot and cannot take a vehicle yet.
+
 ## Multiplayer rules
 
 - **Host-authoritative star topology**: clients send inputs (30 Hz) to the host player; host simulates all remote avatars and broadcasts snapshots (20 Hz); clients predict themselves and interpolate remotes. New input/state fields go in `protocol.ts` and must be wired through `Multiplayer.ts` + `Game.ts` (host sim AND client send paths).

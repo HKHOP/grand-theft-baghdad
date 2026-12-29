@@ -22,6 +22,8 @@ export interface InputState {
   descend: boolean
   /** F2 pressed: toggle flight (edge-triggered, consumed once). */
   flyQueued: boolean
+  /** Interact (F / pad Y / touch ENTER): enter or leave a vehicle. Edge-triggered. */
+  interactQueued: boolean
 }
 
 type PointerLockCapable = HTMLElement & {
@@ -30,9 +32,9 @@ type PointerLockCapable = HTMLElement & {
 }
 
 export class InputManager {
-  state: InputState = { moveX: 0, moveZ: 0, run: false, jumpQueued: false, jumpHeld: false, descend: false, flyQueued: false }
+  state: InputState = { moveX: 0, moveZ: 0, run: false, jumpQueued: false, jumpHeld: false, descend: false, flyQueued: false, interactQueued: false }
   /** Virtual axes written by TouchControls; merged every frame. */
-  touch = { x: 0, y: 0, run: false, jumpQueued: false, jumpHeld: false }
+  touch = { x: 0, y: 0, run: false, jumpQueued: false, jumpHeld: false, interactQueued: false }
   /** Accumulated camera look (pixels), consumed once per frame. */
   cameraDrag = { x: 0, y: 0 }
   cameraZoom = 0
@@ -49,6 +51,7 @@ export class InputManager {
   private lastDrag = { x: 0, y: 0 }
   private lockListeners: Array<(locked: boolean) => void> = []
   private padPausePrev = false
+  private padInteractPrev = false
 
   constructor(private canvas: HTMLElement, public sensitivity: number) {
     const on = <K extends keyof WindowEventMap>(ev: K, fn: (e: WindowEventMap[K]) => void) => {
@@ -61,6 +64,7 @@ export class InputManager {
       if (e.code === 'Space') e.preventDefault()
       if (!e.repeat && e.code === 'Space') this.state.jumpQueued = true
       if (!e.repeat && e.code === 'F2') { e.preventDefault(); this.state.flyQueued = true }
+      if (!e.repeat && e.code === 'KeyF') this.state.interactQueued = true
       this.keys.add(e.code)
     })
     on('keyup', (e) => this.keys.delete(e.code))
@@ -181,6 +185,8 @@ export class InputManager {
       this.state.descend = false
       this.state.flyQueued = false
       this.pauseQueued = false
+      this.state.interactQueued = false
+      this.touch.interactQueued = false
     } else {
       // Assume Start is still held from the pause menu so the same press
       // cannot immediately re-open the pause menu on the next frame.
@@ -204,6 +210,10 @@ export class InputManager {
       const camY = dz(gp.axes[3] ?? 0)
       if (camX || camY) applyCamera(camX * 240 * dt * this.sensitivity, camY * 240 * dt * this.sensitivity)
       if (gp.buttons[0]?.pressed) this.state.jumpQueued = true // A / Cross
+      // Y / Triangle: get in or out of a car (edge-triggered).
+      const interactDown = !!gp.buttons[3]?.pressed
+      if (interactDown && !this.padInteractPrev) this.state.interactQueued = true
+      this.padInteractPrev = interactDown
     }
     // Start (button 9) toggles the pause menu on an edge, like Esc.
     const pauseDown = !!gp?.buttons[9]?.pressed
@@ -219,6 +229,7 @@ export class InputManager {
     this.state.run =
       k.has('ShiftLeft') || k.has('ShiftRight') || this.touch.run || !!gp?.buttons[7]?.pressed
     if (this.touch.jumpQueued) { this.state.jumpQueued = true; this.touch.jumpQueued = false }
+    if (this.touch.interactQueued) { this.state.interactQueued = true; this.touch.interactQueued = false }
     this.state.jumpHeld = k.has('Space') || this.touch.jumpHeld || !!gp?.buttons[0]?.pressed
     this.state.descend = k.has('KeyC') || k.has('ControlLeft') || k.has('ControlRight')
     if (this.cameraDrag.x || this.cameraDrag.y) {
@@ -244,6 +255,13 @@ export class InputManager {
     const p = this.pauseQueued
     this.pauseQueued = false
     return p
+  }
+
+  /** True once per interact press (F / pad Y / touch ENTER). */
+  consumeInteract(): boolean {
+    const i = this.state.interactQueued
+    this.state.interactQueued = false
+    return i
   }
 
   dispose() {

@@ -1,3 +1,6 @@
 node_modules/
 dist/
 *.tsbuildinfo
+.tmp-test/
+# Source zips (assets are extracted into src/game/assets/)
+*.zip
