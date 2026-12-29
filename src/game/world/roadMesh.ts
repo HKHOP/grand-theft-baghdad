@@ -1159,7 +1159,12 @@ export function buildRoadMeshesForChunk(
   const added: THREE.Mesh[] = []
   const minX = cx * ROAD_CHUNK, maxX = minX + ROAD_CHUNK
   const minZ = cz * ROAD_CHUNK, maxZ = minZ + ROAD_CHUNK
+  // Ground ribbons and bridge geometry build into separate meshes:
+  // bridges cast shadows (decks/piers/parapets), ground ribbons lying
+  // centimetres over the terrain must not (coincident-depth shimmer
+  // in the shadow map along every road).
   const b = new MeshBuilder()
+  const bBridge = new MeshBuilder()
   const dashes = new MeshBuilder()
 
   const lines: SampleLine[] = []
@@ -1169,7 +1174,7 @@ export function buildRoadMeshesForChunk(
     const lift = style.lift + tieBreak(ri)
     const hw = r.width / 2
     const deckY = r.bridge ? bridgeDeckY(net, terrain, ri) : 0
-    if (r.bridge) emitPiers(b, terrain, net, ri, minX, maxX, minZ, maxZ)
+    if (r.bridge) emitPiers(bBridge, terrain, net, ri, minX, maxX, minZ, maxZ)
     for (const run of roadRunsInChunk(net, r, minX, maxX, minZ, maxZ)) {
       const { xs, zs } = resample(run, style.step)
       if (xs.length < 2) continue
@@ -1183,16 +1188,25 @@ export function buildRoadMeshesForChunk(
   const rect: ChunkRect = { minX, maxX, minZ, maxZ }
   const candidates = bridgeCandidates(net, cx, cz)
   for (const l of lines) {
-    if (l.bridge) emitBridge(b, dashes, terrain, net, l, rect, candidates)
+    if (l.bridge) emitBridge(bBridge, dashes, terrain, net, l, rect, candidates)
     else emitRun(b, dashes, terrain, l, junctions, rect)
   }
   for (const j of junctions) drawJunction(b, terrain, j)
   fillGores(b, terrain, lines)
-  fillBridgeGores(b, terrain, net, lines)
+  fillBridgeGores(bBridge, terrain, net, lines)
 
   if (!b.isEmpty) {
     const mesh = new THREE.Mesh(b.build(), roadMaterial())
     mesh.name = 'roads'
+    mesh.receiveShadow = true
+    mesh.matrixAutoUpdate = false
+    parent.add(mesh)
+    added.push(mesh)
+  }
+  if (!bBridge.isEmpty) {
+    const mesh = new THREE.Mesh(bBridge.build(), roadMaterial())
+    mesh.name = 'bridge-decks'
+    mesh.castShadow = true
     mesh.receiveShadow = true
     mesh.matrixAutoUpdate = false
     parent.add(mesh)

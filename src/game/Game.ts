@@ -55,7 +55,10 @@ export function createGame(
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, pixelCapFor(quality)))
   renderer.setSize(container.clientWidth, container.clientHeight)
   renderer.shadowMap.enabled = quality !== 'performance'
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap
+  // PCF (not PCFSoft): PCFSoft's fixed wide kernel read as a blurry mess
+  // at our texel size; PCF + sun.shadow.radius (World.ts) gives a tight,
+  // controllable penumbra (~2 texels ≈ 11 cm at 2048² / ±55 m frustum).
+  renderer.shadowMap.type = THREE.PCFShadowMap
   renderer.outputColorSpace = THREE.SRGBColorSpace
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   renderer.toneMappingExposure = 1.05

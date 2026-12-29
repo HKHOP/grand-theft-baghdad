@@ -26,6 +26,7 @@ export function buildWater(scene: THREE.Scene): THREE.Mesh {
   const water = new THREE.Mesh(geo, mat)
   water.position.y = CONFIG.world.seaLevel
   water.name = 'water'
+  water.receiveShadow = true // bridge/building shadows land on the Tigris
   water.renderOrder = 1
   scene.add(water)
 

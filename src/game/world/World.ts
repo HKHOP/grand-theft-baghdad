@@ -65,22 +65,27 @@ function buildingMaterial(): THREE.MeshStandardMaterial {
 }
 
 /** Sky + sun lighting whose shadow frustum follows the player. */
-function buildSkyAndSun(scene: THREE.Scene, shadows: boolean, shadowMapSize = 2048): THREE.DirectionalLight {
+function buildSkyAndSun(scene: THREE.Scene, shadows: boolean): THREE.DirectionalLight {
   scene.add(new THREE.HemisphereLight(0xd4e7ff, 0x9d8663, 1.05))
   const sun = new THREE.DirectionalLight(0xffe6bd, 2.25)
   sun.position.set(90, 160, 55)
   sun.castShadow = shadows
   if (shadows) {
-    // Soft directional shadows: renderer uses PCFSoftShadowMap (Game.ts);
-    // texel density by tier (2048 high / 1024 balanced).
-    sun.shadow.mapSize.set(shadowMapSize, shadowMapSize)
-    const s = 90
+    // Crisp directional shadows (renderer: PCFShadowMap + radius, Game.ts).
+    // Frustum ±55 m around the player at 2048² ≈ 5.4 cm/texel — the old
+    // ±90 m at 1024 on balanced was 17.6 cm/texel, the blurry mess.
+    // Shadow lengths at this sun elevation are ≤0.65× object height, so
+    // ±55 m covers everything legible in frame; the frustum follows the
+    // player (snapped to 2 m steps in update) so there is no fixed edge.
+    sun.shadow.mapSize.set(2048, 2048)
+    const s = 55
     sun.shadow.camera.left = -s; sun.shadow.camera.right = s
     sun.shadow.camera.top = s; sun.shadow.camera.bottom = -s
-    sun.shadow.camera.near = 10
-    sun.shadow.camera.far = 460
-    sun.shadow.bias = -0.0005
-    sun.shadow.normalBias = 0.04
+    sun.shadow.camera.near = 50
+    sun.shadow.camera.far = 360
+    sun.shadow.bias = -0.0002
+    sun.shadow.normalBias = 0.06
+    sun.shadow.radius = 2
   }
   scene.add(sun)
   scene.add(sun.target)
@@ -110,7 +115,7 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
   setHeightFogDensity(QUALITY_VIEW[opts.quality ?? 'high'].fogDensity)
 
   buildWater(scene)
-  const sun = buildSkyAndSun(scene, opts.shadows, opts.quality === 'balanced' ? 1024 : 2048)
+  const sun = buildSkyAndSun(scene, opts.shadows)
   // Sky dome + volumetric clouds: the background is painted by the dome now,
   // so the flat clear colour stays only as a fallback behind it.
   const sky: Sky = buildSky(scene, sun.position.clone().sub(sun.target.position), opts.quality ?? 'high')
@@ -160,6 +165,7 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
     const tGeo = buildTerrainChunkGeometry(terrain, cx, cz, CHUNK)
     const tMesh = new THREE.Mesh(tGeo, terrainMaterial())
     tMesh.name = 'terrain'
+    tMesh.castShadow = true
     tMesh.receiveShadow = true
     tMesh.matrixAutoUpdate = false
     group.add(tMesh)
