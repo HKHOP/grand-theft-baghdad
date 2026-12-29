@@ -129,6 +129,8 @@ export class Character {
 
   // --- ragdoll (R to test, car hits trigger it) ---------------------------
   private rag: Ragdoll | null = null
+  /** R-key ragdoll: stays down until R is pressed again (no auto get-up). */
+  private ragManual = false
   /** Local joint rotations frozen when the ragdoll lets go, for the get-up blend. */
   private ragPose = new Map<string, THREE.Quaternion>()
   /** 1 → 0 while blending from the ragdoll pose back into the animation. */
@@ -216,9 +218,7 @@ export class Character {
     // Already tumbling: a car hitting it again just shoves the particles on
     // (restarting the ragdoll every frame would pin it in place).
     if (this.rag) {
-      for (const v of this.rag.vel) {
-        v.x += vx * 0.35; v.z += vz * 0.35; v.y += 0.35
-      }
+      this.rag.shove(vx * 0.35, 0.35, vz * 0.35)
       return
     }
     const speed = Math.hypot(vx, vz)
@@ -271,6 +271,7 @@ export class Character {
     this.group.rotation.set(0, yaw, 0)
     this.rag?.stop()
     this.rag = null
+    this.ragManual = false
     this.ragPose.clear()
     this.standBlend = 0
   }
@@ -279,12 +280,25 @@ export class Character {
   get ragdolling(): boolean { return this.rag !== null }
 
   /**
-   * Throw the character into a GTA V-style ragdoll. Called by R (test) and by
-   * hard knocks (car hits). `vy` pops the body up a little.
+   * R: toggle the ragdoll. First press throws the body (and holds it down
+   * until the next press), second press stands it back up.
    */
-  goRagdoll(vx = this.velocity.x, vz = this.velocity.z, vy = 0) {
+  toggleRagdoll() {
+    if (this.scripted) return
+    if (this.rag) { this.endRagdoll(); return }
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw)
+    this.goRagdoll(this.velocity.x + fx * 1.8, this.velocity.z + fz * 1.8, 1.3, true)
+  }
+
+  /**
+   * Throw the character into a GTA V-style ragdoll. `manual` keeps the body
+   * down until it is released (R toggle); otherwise it gets up on its own
+   * once it has settled (car hits).
+   */
+  goRagdoll(vx = this.velocity.x, vz = this.velocity.z, vy = 0, manual = false) {
     if (this.scripted) return
     if (!this.rag) this.rag = new Ragdoll()
+    this.ragManual = manual
     this.mantle = null
     this.pendingJumpT = 0
     this.flying = false
@@ -302,11 +316,12 @@ export class Character {
   private stepRagdoll(dt: number) {
     const r = this.rag!
     r.step(dt, this.ground, this.colliders)
-    r.writeToRig(this.rig)
+    r.writeToRig(this.rig, dt)
     this.speed = r.speed
     this.velocity.set(0, 0, 0)
     this.grounded = false
-    if (r.canGetUp) this.endRagdoll()
+    // Manual (R) ragdolls stay down until R is pressed again.
+    if (r.canGetUp && !this.ragManual) this.endRagdoll()
   }
 
   /** Stand the body back up where the ragdoll came to rest. */
@@ -332,6 +347,7 @@ export class Character {
     this.standBlend = 1
     r.stop()
     this.rag = null
+    this.ragManual = false
   }
 
   /** Joints the ragdoll writes and the get-up blend has to mix. */

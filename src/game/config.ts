@@ -361,10 +361,13 @@ export const CONFIG = {
     toneDamp: 2.5, // 1/s damping on the tone spring
     braceHeight: 1.0, // m above the ground where the hands reach for it
     neckAngle: 0.9, // rad (~52°) the head can bend off the spine
+    maxRate: 22, // rad/s cap on how fast a bone may re-orient (no whip snaps)
+    hinge: 22, // 1/s² how hard knees/elbows are kept on their anatomical side
     groundFriction: 7, // 1/s sliding friction once on the ground
     restitution: 0.05, // bounce off ground/walls (bodies don't bounce much)
     stillSpeed: 0.35, // m/s average speed below which the body counts as down
     stillTime: 0.4, // s lying still before getting back up
+    sleepTime: 0.5, // s lying still before the body stops simulating (no drift)
     maxTime: 6, // s: forced get-up after this long
     standTime: 0.5, // s to blend from the ragdoll pose back into the animation
     knockThreshold: 2.5, // m/s impact (car hits etc.) that triggers a ragdoll

@@ -4,16 +4,19 @@ import type { CharacterRig } from './buildCharacter'
 import type { BoxCollider } from '../world/types'
 
 /**
- * GTA V-style "active" ragdoll — a small position-based (verlet-ish) particle
+ * GTA V-style "active" ragdoll — a small position-based (PBD) particle
  * skeleton rebuilt from the character rig at the moment it is knocked over.
  *
  * It is NOT a sack of potatoes: like GTA's Euphoria the body keeps muscle
  * tone and behaviours while it is off its feet —
  *   - torso stays a stiff braced frame (shoulders + pelvis constraints),
  *   - limbs are pulled toward a loose braced posture (elbows/knees bent),
- *   - falling fast it throws its hands toward the ground to break the fall
- *     and tucks its head,
+ *   - falling fast it throws its hands toward the ground to break the fall,
  *   - it lands, slides a little (ground friction), and then gets back up.
+ *
+ * Velocity is derived from the solved positions each substep (XPBD style),
+ * so contact + joint corrections feed back into the motion instead of
+ * fighting it — that is what keeps a landing from whipping the torso over.
  *
  * The simulation is deliberately standalone (no rendering): the Character
  * steps it and then writes its bone directions onto the rig.
@@ -52,6 +55,8 @@ const _qE = new THREE.Quaternion()
 const _qF = new THREE.Quaternion()
 const _qG = new THREE.Quaternion()
 const _qH = new THREE.Quaternion()
+const _qI = new THREE.Quaternion()
+const _qJ = new THREE.Quaternion()
 const _m = new THREE.Matrix4()
 
 const UP = new THREE.Vector3(0, 1, 0)
@@ -61,12 +66,16 @@ export class Ragdoll {
   readonly vel: THREE.Vector3[] = []
   /** Radius of each particle's collision sphere (m). */
   readonly rad: number[] = []
+  private prev: THREE.Vector3[] = []
   private cons: Dist[] = []
   private active = false
   /** 0..1: how "awake" (muscle tone) the body still is — decays after landing. */
   private toneAwake = 1
   /** Seconds spent lying still (drives the get-up). */
   private stillT = 0
+  /** Lying still: the body is asleep and no tone/muscle force is applied,
+   *  so it cannot slowly crawl away on its own. Wakes on a new impulse. */
+  asleep = false
   /** Time since the ragdoll started. */
   elapsed = 0
   /** True once it has been down long enough to stand back up. */
@@ -77,12 +86,21 @@ export class Ragdoll {
   private nearT = 0
   private stillRef = new THREE.Vector3()
   private stillChk = 0
+  /** Ground/box contact flags per particle for this substep (for friction). */
+  private touching: boolean[] = []
+  private hint: THREE.Vector3[] = []
+
+  /** Last written world orientation per bone, for the render rate limiter. */
+  private prevQ = new Map<string, THREE.Quaternion>()
 
   constructor() {
     for (let i = 0; i < N; i++) {
       this.pos.push(new THREE.Vector3())
       this.vel.push(new THREE.Vector3())
+      this.prev.push(new THREE.Vector3())
       this.rad.push(0.07)
+      this.touching.push(false)
+      this.hint.push(new THREE.Vector3())
     }
   }
 
@@ -162,14 +180,16 @@ export class Ragdoll {
     // --- state --------------------------------------------------------------
     for (let i = 0; i < N; i++) {
       this.vel[i].copy(vel)
+      this.prev[i].copy(this.pos[i])
     }
     // A knock adds a little spin about the body's own axis (feels alive).
-    const spin = 0.6
+    const spin = 0.24
     for (let i = 0; i < N; i++) {
       _v1.copy(this.pos[i]).sub(this.pos[RB.pelvis])
-      this.vel[i].x += -_v1.z * spin * 0.4
-      this.vel[i].z += _v1.x * spin * 0.4
+      this.vel[i].x += -_v1.z * spin
+      this.vel[i].z += _v1.x * spin
     }
+    this.prevQ.clear()
     this.active = true
     this.ready = false
     this.elapsed = 0
@@ -177,7 +197,21 @@ export class Ragdoll {
     this.stillChk = 0
     this.stillRef.copy(this.pos[RB.pelvis])
     this.toneAwake = 1
+    this.asleep = false
     this.speed = vel.length()
+  }
+
+  /** Wake the body up (it was hit again while lying down). */
+  wake() {
+    this.asleep = false
+    this.stillT = 0
+  }
+
+  /** Push every particle (a fresh hit on a body that is already down). */
+  shove(dx: number, dy: number, dz: number) {
+    this.asleep = false
+    this.stillT = 0
+    for (const v of this.vel) { v.x += dx; v.y += dy; v.z += dz }
   }
 
   /** Advance the simulation. */
@@ -196,6 +230,13 @@ export class Ragdoll {
         if (c.minX - 1.5 > px || c.maxX + 1.5 < px || c.minZ - 1.5 > pz || c.maxZ + 1.5 < pz) continue
         this.near.push(c)
       }
+    }
+
+    // Asleep: the body is lying still — nothing to simulate until it is
+    // touched again (this is what stops the muscle tone crawling it around).
+    if (this.asleep) {
+      this.speed = 0
+      return
     }
 
     const sub = 2
@@ -217,6 +258,7 @@ export class Ragdoll {
       if (moved < C.stillSpeed) this.stillT += 0.12
       else this.stillT = 0
     }
+    if (this.stillT > C.sleepTime) this.asleep = true
     if (this.stillT > C.stillTime || this.elapsed > C.maxTime) this.ready = true
     // The muscle "wakes up" again before getting up (GTA: a beat on the
     // ground, then the body pushes itself up).
@@ -224,7 +266,7 @@ export class Ragdoll {
   }
 
   private substep(h: number, C: typeof CONFIG.ragdoll, ground: (x: number, z: number, refY?: number) => number) {
-    const P = this.pos, V = this.vel
+    const P = this.pos, V = this.vel, X0 = this.prev
 
     // --- behaviours (accelerations) ----------------------------------------
     const pelvis = P[RB.pelvis], chest = P[RB.chest]
@@ -260,7 +302,6 @@ export class Ragdoll {
     for (const side of [0, 1]) {
       const sh = side === 0 ? shL : shR
       const el = P[side === 0 ? RB.elL : RB.elR]
-      const hd = P[side === 0 ? RB.handL : RB.handR]
       const sx = side === 0 ? -1 : 1
       // Target elbow: out and down from the shoulder, slightly forward.
       limbTone(side === 0 ? RB.elL : RB.elR,
@@ -277,11 +318,27 @@ export class Ragdoll {
     for (const side of [0, 1]) {
       const hip = P[side === 0 ? RB.hipL : RB.hipR]
       const kn = P[side === 0 ? RB.kneeL : RB.kneeR]
-      const ft = P[side === 0 ? RB.footL : RB.footR]
       limbTone(side === 0 ? RB.kneeL : RB.kneeR,
         hip.x + fwd.x * 0.12 - up.x * 0.26, hip.y + fwd.y * 0.12 - up.y * 0.26, hip.z + fwd.z * 0.12 - up.z * 0.26)
       limbTone(side === 0 ? RB.footL : RB.footR,
         kn.x - fwd.x * 0.1 - up.x * 0.22, kn.y - fwd.y * 0.1 - up.y * 0.22, kn.z - fwd.z * 0.1 - up.z * 0.22)
+    }
+
+    // Hinges: knees fold BACK (the knee stays on the front of the hip→foot
+    // line) and elbows fold FORWARD (elbow behind the shoulder→hand line).
+    // Applied as a velocity nudge, not a position jump, so it cannot fight
+    // the distance solver or pump energy into the body.
+    for (const side of [0, 1]) {
+      const hip = P[side === 0 ? RB.hipL : RB.hipR]
+      const kn = P[side === 0 ? RB.kneeL : RB.kneeR]
+      const ft = P[side === 0 ? RB.footL : RB.footR]
+      const front = _v1.copy(kn).sub(_v2.copy(hip).add(ft).multiplyScalar(0.5)).dot(fwd)
+      if (front < 0.03) V[side === 0 ? RB.kneeL : RB.kneeR].addScaledVector(fwd, (0.03 - front) * C.hinge * h)
+      const sh = P[side === 0 ? RB.shL : RB.shR]
+      const el = P[side === 0 ? RB.elL : RB.elR]
+      const hd = P[side === 0 ? RB.handL : RB.handR]
+      const back = _v1.copy(el).sub(_v2.copy(sh).add(hd).multiplyScalar(0.5)).dot(fwd)
+      if (back > -0.03) V[side === 0 ? RB.elL : RB.elR].addScaledVector(fwd, -(0.03 + back) * C.hinge * h)
     }
 
     // Brace: close to the ground and still falling → hands reach for it.
@@ -296,15 +353,17 @@ export class Ragdoll {
       }
     }
 
-    // --- integrate ----------------------------------------------------------
+    // --- predict ------------------------------------------------------------
     const g = C.gravity
     for (let i = 0; i < N; i++) {
       V[i].y += g * h
       V[i].multiplyScalar(1 - C.airDamp * h)
+      X0[i].copy(P[i])
       P[i].addScaledVector(V[i], h)
+      this.touching[i] = false
     }
 
-    // --- constraints (PBD) --------------------------------------------------
+    // --- constraints (PBD, solved on positions) -----------------------------
     // Torso particles are heavier (they hold the frame), limbs are lighter.
     const W = (i: number) => (i === RB.pelvis || i === RB.chest ? 0.3 : 0.6)
     for (let it = 0; it < C.iterations; it++) {
@@ -322,40 +381,45 @@ export class Ragdoll {
         pa.addScaledVector(_v1, corr * (wa / tot))
         pb.addScaledVector(_v1, -corr * (wb / tot))
       }
-    }
-
-    // --- neck limit: the head cannot fold away from the spine --------------
-    // (a real neck bends ~50°; it also keeps the rig's neck chain in reach)
-    {
-      const cp = P[RB.chest], hd = P[RB.head], pv = P[RB.pelvis]
-      const spine = _v1.copy(cp).sub(pv).normalize()
-      const headV = _v2.copy(hd).sub(cp)
-      const len = headV.length()
-      if (len > 1e-5) {
-        const dir = _v3.copy(headV).multiplyScalar(1 / len)
-        const cosA = dir.dot(spine)
-        const maxA = C.neckAngle
-        if (cosA < Math.cos(maxA)) {
-          // clamp the head direction into the cone around the spine
-          const perp = dir.addScaledVector(spine, -cosA).normalize()
-          dir.copy(spine).multiplyScalar(Math.cos(maxA))
-            .addScaledVector(perp, Math.sin(maxA))
-          hd.copy(cp).addScaledVector(dir, len)
+      // Neck: the head cannot fold away from the spine (soft cone, applied
+      // inside the solver so it bends rather than teleporting the head).
+      {
+        const cp = P[RB.chest], hd = P[RB.head], pv = P[RB.pelvis]
+        const spine = _v1.copy(cp).sub(pv).normalize()
+        const headV = _v2.copy(hd).sub(cp)
+        const len = headV.length()
+        if (len > 1e-5) {
+          const dir = _v5.copy(headV).multiplyScalar(1 / len)
+          const cosA = dir.dot(spine)
+          const maxA = C.neckAngle
+          if (cosA < Math.cos(maxA)) {
+            const perp = dir.addScaledVector(spine, -cosA).normalize()
+            dir.copy(spine).multiplyScalar(Math.cos(maxA)).addScaledVector(perp, Math.sin(maxA))
+            _v4.copy(cp).addScaledVector(dir, len)
+            _v2.copy(_v4).sub(hd).multiplyScalar(0.3 / C.iterations)
+            hd.add(_v2)
+            this.hint[RB.head].add(_v2)
+          }
         }
+      }
+    }
+    // Back the hint displacements out of the previous positions so they are
+    // pose corrections only — no velocity, no energy pumped into the body.
+    for (let i = 0; i < N; i++) {
+      if (this.hint[i].lengthSq() > 0) {
+        X0[i].add(this.hint[i])
+        this.hint[i].set(0, 0, 0)
       }
     }
 
     // --- collisions ---------------------------------------------------------
     for (let i = 0; i < N; i++) {
-      const p = P[i], v = V[i], r = this.rad[i]
+      const p = P[i], r = this.rad[i]
       // ground
       const gy = ground(p.x, p.z, p.y)
       if (p.y < gy + r) {
         p.y = gy + r
-        if (v.y < 0) v.y = -v.y * C.restitution
-        // ground friction: kills sliding, a little more for the limbs
-        const fr = 1 - Math.min(1, C.groundFriction * h)
-        v.x *= fr; v.z *= fr
+        this.touching[i] = true
       }
       // world boxes (walls, kerbs, buildings) — sphere vs AABB
       for (const c of this.near) {
@@ -368,18 +432,16 @@ export class Ragdoll {
           if (p.y < c.height + r) {
             if (p.y > c.height - 0.25) {
               p.y = c.height + r
-              if (v.y < 0) v.y = -v.y * C.restitution
-              v.x *= 1 - Math.min(1, C.groundFriction * h)
-              v.z *= 1 - Math.min(1, C.groundFriction * h)
+              this.touching[i] = true
             } else {
               // inside the wall body: push out through the nearest face
               const dL = p.x - c.minX, dR = c.maxX - p.x
               const dB = p.z - c.minZ, dF = c.maxZ - p.z
               const m = Math.min(dL, dR, dB, dF)
-              if (m === dL) { p.x = c.minX - r; if (v.x > 0) v.x *= -C.restitution }
-              else if (m === dR) { p.x = c.maxX + r; if (v.x < 0) v.x *= -C.restitution }
-              else if (m === dB) { p.z = c.minZ - r; if (v.z > 0) v.z *= -C.restitution }
-              else { p.z = c.maxZ + r; if (v.z < 0) v.z *= -C.restitution }
+              if (m === dL) p.x = c.minX - r
+              else if (m === dR) p.x = c.maxX + r
+              else if (m === dB) p.z = c.minZ - r
+              else p.z = c.maxZ + r
             }
           }
           continue
@@ -388,31 +450,67 @@ export class Ragdoll {
         const d2 = dx * dx + dz * dz
         if (d2 < r * r && d2 > 1e-9) {
           const d = Math.sqrt(d2)
-          const nx = dx / d, nz = dz / d
-          p.x = qx + nx * r
-          p.z = qz + nz * r
-          const vn = v.x * nx + v.z * nz
-          if (vn < 0) { v.x -= vn * nx * (1 + C.restitution); v.z -= vn * nz * (1 + C.restitution) }
+          p.x = qx + (dx / d) * r
+          p.z = qz + (dz / d) * r
+          this.touching[i] = true
         }
+      }
+    }
+
+    // --- velocities from the solved positions (XPBD) ------------------------
+    // Constraint + contact corrections now feed back into the velocity, so
+    // the body absorbs a landing instead of fighting it.
+    const inv = 1 / h
+    for (let i = 0; i < N; i++) {
+      V[i].copy(P[i]).sub(X0[i]).multiplyScalar(inv)
+      if (this.touching[i]) {
+        // dry friction on the contact: scrub the horizontal slide
+        const fr = Math.max(0, 1 - C.groundFriction * h)
+        V[i].x *= fr
+        V[i].z *= fr
+        if (V[i].y < 0) V[i].y = -V[i].y * C.restitution
       }
     }
   }
 
   /**
    * Write the simulated skeleton onto the rig: place the root at the pelvis
-   * and aim every bone at its particle partner (twist left alone).
+   * and aim every bone at its particle partner (twist left alone). Orientations
+   * are rate-limited to `maxRate` so a hard landing cannot whip the body round.
    */
-  writeToRig(rig: CharacterRig) {
+  writeToRig(rig: CharacterRig, dt: number) {
     const P = this.pos
+    const C = CONFIG.ragdoll
+    const limit = (o: THREE.Object3D, target: THREE.Quaternion, out: THREE.Quaternion) => {
+      const key = o.uuid
+      let prev = this.prevQ.get(key)
+      if (!prev) { prev = target.clone(); this.prevQ.set(key, prev) }
+      const ang = prev.angleTo(target)
+      const maxA = C.maxRate * Math.max(dt, 1e-4)
+      if (ang > maxA && ang > 1e-5) {
+        // step toward the target and KEEP that as the new reference, or the
+        // limiter would crawl from the same stale pose forever
+        prev.slerp(target, maxA / ang)
+        out.copy(prev)
+      } else {
+        prev.copy(target)
+        out.copy(target)
+      }
+      return out
+    }
+
     // Pelvis frame from the HIP line, torso frame from the SHOULDER line —
     // the two can twist against each other, so the spine has to be solved
     // separately or the legs hang off a twisted frame.
     const up = _v1.copy(P[RB.chest]).sub(P[RB.pelvis]).normalize()
     const xHip = _v2.copy(P[RB.hipR]).sub(P[RB.hipL])
-    xHip.addScaledVector(up, -xHip.dot(up)).normalize()
+    xHip.addScaledVector(up, -xHip.dot(up))
+    if (xHip.lengthSq() < 1e-6) xHip.set(1, 0, 0)
+    xHip.normalize()
     const fwd = _v3.crossVectors(xHip, up).normalize()
     _m.makeBasis(xHip, up, fwd)
-    const qRoot = _qA.setFromRotationMatrix(_m)
+    _qA.setFromRotationMatrix(_m)
+    const qRoot = limit(rig.group, _qA, _qJ)
 
     rig.group.quaternion.copy(qRoot)
     rig.group.position.copy(P[RB.pelvis])
@@ -428,42 +526,48 @@ export class Ragdoll {
       if (dir.lengthSq() < 1e-8) return out.copy(parentQ)
       const restWorld = _v4.copy(restDir).applyQuaternion(parentQ)
       _qB.setFromUnitVectors(restWorld, dir)
-      out.copy(_qB).multiply(parentQ)                    // world orientation
+      _qC.copy(_qB).multiply(parentQ)                    // target world orientation
+      limit(o, _qC, out)
       o.quaternion.copy(parentQ).invert().multiply(out)  // → local
       return out
     }
 
     const nUp = UP
     const nDown = _v3.set(0, -1, 0)
-    const qSpine = _qC, qNeck = _qD, qArm = _qE, qLeg = _qF
-    const upHead = _v1.copy(P[RB.head]).sub(P[RB.pelvis]).normalize()
+    const qSpine = _qD, qNeck = _qE, qArm = _qF, qLeg = _qG
 
-    // Spine: full orientation from the shoulder line + chest direction
-    // (untwist the torso against the hips, which the bone-aim alone cannot).
+    // Spine: full orientation from the shoulder line + TORSO direction
+    // (pelvis→chest, not pelvis→head — a tilted head must never bend the
+    // whole torso; the neck aims separately below).
+    const upTorso = _v1.copy(P[RB.chest]).sub(P[RB.pelvis]).normalize()
     const xSh = _v4.copy(P[RB.shR]).sub(P[RB.shL])
-    xSh.addScaledVector(upHead, -xSh.dot(upHead)).normalize()
-    const fwdSh = _v2.crossVectors(xSh, upHead).normalize()
-    _m.makeBasis(xSh, upHead, fwdSh)
-    qSpine.setFromRotationMatrix(_m)
+    xSh.addScaledVector(upTorso, -xSh.dot(upTorso))
+    if (xSh.lengthSq() < 1e-6) xSh.set(1, 0, 0)
+    xSh.normalize()
+    const fwdSh = _v5.crossVectors(xSh, upTorso).normalize()
+    _m.makeBasis(xSh, upTorso, fwdSh)
+    _qC.setFromRotationMatrix(_m)
+    limit(rig.spine, _qC, qSpine)
     rig.spine.quaternion.copy(qRoot).invert().multiply(qSpine)
 
     // neck / head (bones point +Y in their local space)
-    bone(rig.neck, qSpine, _v1.copy(P[RB.head]).sub(P[RB.chest]).normalize(), nUp, qNeck)
-    bone(rig.head, qNeck, _v1.copy(P[RB.head]).sub(P[RB.chest]).normalize(), nUp, _qG)
+    const headDir = _v2.copy(P[RB.head]).sub(P[RB.chest]).normalize()
+    bone(rig.neck, qSpine, headDir, nUp, qNeck)
+    bone(rig.head, qNeck, headDir, nUp, _qH)
 
     // arms (bones point −Y)
     bone(rig.armL, qSpine, _v1.copy(P[RB.elL]).sub(P[RB.shL]).normalize(), nDown, qArm)
-    bone(rig.foreL, qArm, _v1.copy(P[RB.handL]).sub(P[RB.elL]).normalize(), nDown, _qG)
+    bone(rig.foreL, qArm, _v1.copy(P[RB.handL]).sub(P[RB.elL]).normalize(), nDown, _qH)
     bone(rig.armR, qSpine, _v1.copy(P[RB.elR]).sub(P[RB.shR]).normalize(), nDown, qArm)
-    bone(rig.foreR, qArm, _v1.copy(P[RB.handR]).sub(P[RB.elR]).normalize(), nDown, _qG)
+    bone(rig.foreR, qArm, _v1.copy(P[RB.handR]).sub(P[RB.elR]).normalize(), nDown, _qH)
 
     // legs (bones point −Y)
     bone(rig.legL, qRoot, _v1.copy(P[RB.kneeL]).sub(P[RB.hipL]).normalize(), nDown, qLeg)
-    bone(rig.shinL, qLeg, _v1.copy(P[RB.footL]).sub(P[RB.kneeL]).normalize(), nDown, _qG)
-    bone(rig.ankleL, _qG, _v1.copy(P[RB.footL]).sub(P[RB.kneeL]).normalize(), nDown, _qH)
+    bone(rig.shinL, qLeg, _v1.copy(P[RB.footL]).sub(P[RB.kneeL]).normalize(), nDown, _qH)
+    bone(rig.ankleL, _qH, _v1.copy(P[RB.footL]).sub(P[RB.kneeL]).normalize(), nDown, _qI)
     bone(rig.legR, qRoot, _v1.copy(P[RB.kneeR]).sub(P[RB.hipR]).normalize(), nDown, qLeg)
-    bone(rig.shinR, qLeg, _v1.copy(P[RB.footR]).sub(P[RB.kneeR]).normalize(), nDown, _qG)
-    bone(rig.ankleR, _qG, _v1.copy(P[RB.footR]).sub(P[RB.kneeR]).normalize(), nDown, _qH)
+    bone(rig.shinR, qLeg, _v1.copy(P[RB.footR]).sub(P[RB.kneeR]).normalize(), nDown, _qH)
+    bone(rig.ankleR, _qH, _v1.copy(P[RB.footR]).sub(P[RB.kneeR]).normalize(), nDown, _qI)
 
     rig.group.updateMatrixWorld(true)
   }

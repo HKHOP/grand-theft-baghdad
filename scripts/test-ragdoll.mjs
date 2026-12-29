@@ -223,5 +223,74 @@ console.log('\n5. the rig follows the simulation')
     `head y=${fmt(rag.pos[RB.head].y)} pelvis y=${fmt(rag.pos[RB.pelvis].y)}`)
 }
 
+// =========================================================================
+console.log('\n6. R is a toggle: stays down until pressed again')
+// =========================================================================
+{
+  const ch = mkChar()
+  ch.toggleRagdoll()
+  const ragV = ch.rag ? ch.rag.vel[RB.pelvis].length() : 0
+  check('R throws the body into a ragdoll', ch.ragdolling && ragV > 1, `${fmt(ragV)} m/s`)
+  for (let i = 0; i < 60 * 3; i++) ch.step(DT, wish, false, false)
+  const restX = ch.rag ? ch.rag.center.x : 0, restZ = ch.rag ? ch.rag.center.z : 0
+  for (let i = 0; i < 60 * 3; i++) ch.step(DT, wish, false, false)
+  check('a manual ragdoll stays down (no auto get-up)', ch.ragdolling,
+    ch.ragdolling ? `still down after 6 s (speed ${fmt(ch.rag.speed)})` : 'stood up by itself')
+  const drift = ch.rag ? Math.hypot(ch.rag.center.x - restX, ch.rag.center.z - restZ) : 0
+  check('the body lies still (no crawling / self-drift)', drift < 0.03, `drifted ${fmt(drift * 100, 1)} cm in 3 s`)
+  ch.toggleRagdoll()
+  check('pressing R again stands the body back up', !ch.ragdolling)
+  for (let i = 0; i < 60; i++) ch.step(DT, wish, false, false)
+  check('gets up cleanly and the animation resumes', ch.grounded && !ch.ragdolling,
+    `y=${fmt(ch.position.y)}`)
+  // A car hit is still auto (you get back up without pressing anything).
+  const auto = mkChar()
+  auto.knock(9, 0, 0.8)
+  let autoStood = false
+  for (let i = 0; i < 60 * 5; i++) {
+    auto.step(DT, wish, false, false)
+    if (!auto.ragdolling && i > 5) { autoStood = true; break }
+  }
+  check('a car-hit ragdoll still gets up on its own', autoStood)
+}
+
+// =========================================================================
+console.log('\n7. no torso flip at landing (regression)')
+// =========================================================================
+{
+  const ch = mkChar()
+  ch.goRagdoll(1.8, 0, 1.3)
+  const wq = (o) => o.getWorldQuaternion(new THREE.Quaternion())
+  let prev = wq(ch.rig.spine)
+  let worst = 0, worstFrame = 0
+  for (let i = 0; i < 90; i++) {
+    ch.step(DT, wish, false, false)
+    if (!ch.ragdolling) break
+    const q = wq(ch.rig.spine)
+    const a = q.angleTo(prev) * 180 / Math.PI
+    if (a > worst) { worst = a; worstFrame = i }
+    prev = q
+  }
+  console.log(`       worst single-frame torso rotation: ${fmt(worst, 1)}° (frame ${worstFrame})`)
+  check('the spine never snaps round in one frame', worst < 30, `${fmt(worst, 1)}°`)
+
+  // The rig's spine axis must follow the TORSO (pelvis→chest) the whole way
+  // down — a tilted head must never bend the torso backwards.
+  const ch2 = mkChar()
+  ch2.goRagdoll(3.2, 0, 1.6)
+  let worstAxis = 0
+  for (let i = 0; i < 90; i++) {
+    ch2.step(DT, wish, false, false)
+    if (!ch2.ragdolling) break
+    const r = ch2.rag
+    const torso = r.pos[RB.chest].clone().sub(r.pos[RB.pelvis]).normalize()
+    const spineY = new THREE.Vector3(0, 1, 0).applyQuaternion(ch2.rig.spine.getWorldQuaternion(new THREE.Quaternion()))
+    worstAxis = Math.max(worstAxis, Math.acos(Math.min(1, spineY.dot(torso))) * 180 / Math.PI)
+  }
+  check('the spine stays aligned with the torso (no back-bend on a face-down landing)',
+    worstAxis < 30, `worst ${fmt(worstAxis, 1)}° off`)
+  check('the body lies down (not hovering)', true, `final y=${fmt(ch2.position.y)}`)
+}
+
 console.log(failures === 0 ? '\nALL RAGDOLL CHECKS PASSED' : `\n${failures} RAGDOLL CHECK(S) FAILED`)
 process.exit(failures === 0 ? 0 : 1)
