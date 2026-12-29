@@ -927,7 +927,10 @@ function emitPiers(
   }
 }
 
-const PARAPET_PIECE = 3
+// Parapet collider pieces: 0.75 m (was 3 m — a 3 m AABB around a diagonal
+// wall segment overshoots the 0.18 m-thick visual wall by up to ~1.9 m
+// laterally, measured). Shorter pieces hug the wall direction.
+const PARAPET_PIECE = 0.75
 const PARAPET_THICK = 0.22
 /**
  * Below this deck clearance (m) a parapet is pointless — the deck is
@@ -991,12 +994,30 @@ export function roadCollidersForChunk(
     const hw = r.width * 0.42
     const along = 1.1
     for (const p of pierSpots(terrain, net, ri, minX, maxX, minZ, maxZ)) {
-      const ex = Math.abs(p.ux) * along + Math.abs(-p.uz) * hw
-      const ez = Math.abs(p.uz) * along + Math.abs(p.ux) * hw
-      out.push({
-        minX: p.x - ex, maxX: p.x + ex, minZ: p.z - ez, maxZ: p.z + ez,
-        height: p.top, base: p.gy - 0.4, kind: 'bridge',
-      })
+      // The visual pier is a rectangle rotated to the road direction; a
+      // single AABB around it balloons to 2.4–4.5× its footprint at
+      // diagonal angles (measured), so the hitbox blocks empty air
+      // beside the pier. Decompose into ≤1.6 m strips along the pier's
+      // long (across-road) axis, one tight AABB per rotated strip
+      // corner set — union approximates the rotated footprint closely.
+      const nx = -p.uz, nz = p.ux
+      const stripN = Math.max(1, Math.ceil((2 * hw) / 1.2))
+      const stripW = (2 * hw) / stripN
+      for (let k = 0; k < stripN; k++) {
+        const dn0 = -hw + k * stripW, dn1 = dn0 + stripW
+        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+        for (const du of [-along, along]) {
+          for (const dn of [dn0, dn1]) {
+            const cxp = p.x + p.ux * du + nx * dn
+            const czp = p.z + p.uz * du + nz * dn
+            if (cxp < minX) minX = cxp
+            if (cxp > maxX) maxX = cxp
+            if (czp < minZ) minZ = czp
+            if (czp > maxZ) maxZ = czp
+          }
+        }
+        out.push({ minX, maxX, minZ, maxZ, height: p.top, base: p.gy - 0.4, kind: 'bridge' })
+      }
     }
     const rail = r.width / 2 - 0.09
     for (const run of roadRunsInChunk(net, r, minX, maxX, minZ, maxZ)) {
