@@ -359,7 +359,9 @@ export const CONFIG = {
     iterations: 8, // PBD constraint iterations per substep
     tone: 9, // 1/s² muscle-tone pull toward the braced posture
     toneDamp: 2.5, // 1/s damping on the tone spring
-    braceHeight: 1.0, // m above the ground where the hands reach for it
+    braceHeight: 1.6, // m above the ground where the hands reach for it
+    fallHeight: 2.8, // m drop that turns a fall into a brace ragdoll
+    fallSpeed: 4.5, // m/s downward before the fall ragdoll fires
     neckAngle: 0.9, // rad (~52°) the head can bend off the spine
     maxRate: 22, // rad/s cap on how fast a bone may re-orient (no whip snaps)
     hinge: 22, // 1/s² how hard knees/elbows are kept on their anatomical side

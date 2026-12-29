@@ -131,6 +131,10 @@ export class Character {
   private rag: Ragdoll | null = null
   /** R-key ragdoll: stays down until R is pressed again (no auto get-up). */
   private ragManual = false
+  /** Highest point (world Y) since the feet last left the ground. */
+  private airPeakY = 0
+  /** Short lock-out after standing up so a fall ragdoll cannot re-trigger. */
+  private ragCooldown = 0
   /** Local joint rotations frozen when the ragdoll lets go, for the get-up blend. */
   private ragPose = new Map<string, THREE.Quaternion>()
   /** 1 → 0 while blending from the ragdoll pose back into the animation. */
@@ -274,6 +278,8 @@ export class Character {
     this.ragManual = false
     this.ragPose.clear()
     this.standBlend = 0
+    this.airPeakY = this.group.position.y
+    this.ragCooldown = 0
   }
 
   /** True while the body is being simulated as a ragdoll. */
@@ -348,6 +354,8 @@ export class Character {
     r.stop()
     this.rag = null
     this.ragManual = false
+    this.ragCooldown = 0.3
+    this.airPeakY = gy
   }
 
   /** Joints the ragdoll writes and the get-up blend has to mix. */
@@ -418,6 +426,28 @@ export class Character {
         return
       }
     }
+    // --- high-fall ragdoll (GTA: a big drop goes limp and braces) ---------
+    // Track the highest point since the feet left the ground; once the drop
+    // below it is bigger than the trigger (and there is still further to
+    // fall), throw the body into a brace ragdoll.
+    if (this.grounded) {
+      this.airPeakY = pos.y
+    } else {
+      if (pos.y > this.airPeakY) this.airPeakY = pos.y
+      if (!this.rag && this.ragCooldown <= 0 && !this.scripted) {
+        const drop = this.airPeakY - pos.y
+        const gy = this.ground(pos.x, pos.z, pos.y)
+        const total = this.airPeakY - gy
+        const R = CONFIG.ragdoll
+        const dry = !this.water || this.water.depth(pos.x, pos.z) < 1.2
+        if (dry && total > R.fallHeight && drop > 0.5 && this.velocity.y < -R.fallSpeed) {
+          this.goRagdoll(this.velocity.x, this.velocity.z, 0)
+          return
+        }
+      }
+    }
+    this.ragCooldown = Math.max(0, this.ragCooldown - dt)
+
     const wasGrounded = this.grounded
     const wishLen = clamp(wishDir.length(), 0, 1)
 

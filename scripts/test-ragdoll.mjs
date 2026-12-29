@@ -292,5 +292,56 @@ console.log('\n7. no torso flip at landing (regression)')
   check('the body lies down (not hovering)', true, `final y=${fmt(ch2.position.y)}`)
 }
 
+// =========================================================================
+console.log('\n8. high falls ragdoll automatically (GTA-style brace)')
+// =========================================================================
+{
+  // Walk off a 6 m ledge: no input, no R — the fall itself must ragdoll.
+  const ch = mkChar()
+  ch.group.position.set(0, 6, 0)
+  ch.grounded = false
+  let ragdolledInAir = false, braced = false, peakDown = 0
+  let t = 0
+  for (let i = 0; i < 60 * 8; i++) {
+    ch.step(DT, wish, false, false)
+    t += DT
+    if (ch.ragdolling) {
+      if (ch.rag.pos[RB.pelvis].y > 1.0) ragdolledInAir = true
+      const r = ch.rag
+      const headY = r.pos[RB.head].y
+      const handsY = (r.pos[RB.handL].y + r.pos[RB.handR].y) / 2
+      if (handsY < headY - 0.05) braced = true
+      peakDown = Math.max(peakDown, -Math.min(...r.vel.map((v) => v.y)))
+    } else if (ragdolledInAir && i > 10) {
+      break
+    }
+  }
+  console.log(`       6 m drop: ragdolled mid-air=${ragdolledInAir}, hands braced=${braced}, stood up=${!ch.ragdolling}`)
+  check('a high fall switches to a ragdoll while still in the air', ragdolledInAir)
+  check('the falling body braces (hands down toward the ground)', braced)
+  check('it lands and gets back up on its own', !ch.ragdolling && ch.grounded,
+    `y=${fmt(ch.position.y)}`)
+
+  // A normal jump must NOT ragdoll.
+  const j = mkChar()
+  let jumpRag = false
+  for (let i = 0; i < 60; i++) {
+    j.step(DT, wish, false, i === 0)
+    if (j.ragdolling) jumpRag = true
+  }
+  check('a normal jump does not ragdoll', !jumpRag)
+
+  // A short step-down (1.5 m) must not ragdoll either.
+  const small = mkChar()
+  small.group.position.set(0, 1.5, 0)
+  small.grounded = false
+  let smallRag = false
+  for (let i = 0; i < 60 * 2; i++) {
+    small.step(DT, wish, false, false)
+    if (small.ragdolling) smallRag = true
+  }
+  check('a 1.5 m step-down does not ragdoll', !smallRag)
+}
+
 console.log(failures === 0 ? '\nALL RAGDOLL CHECKS PASSED' : `\n${failures} RAGDOLL CHECK(S) FAILED`)
 process.exit(failures === 0 ? 0 : 1)
