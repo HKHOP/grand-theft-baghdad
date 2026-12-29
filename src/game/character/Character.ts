@@ -3,6 +3,7 @@ import { CONFIG } from '../config'
 import { buildCharacter, type CharacterRig } from './buildCharacter'
 import { buildBodySegments, findWorstPenetration, type BodySegment } from './bodyCollision'
 import { applySeatPose, makeSeatRig, type SeatPoseParams, type SeatRig } from './seatPose'
+import { Ragdoll } from './ragdoll'
 import type { BoxCollider } from '../world/types'
 
 export interface NetworkPose {
@@ -38,6 +39,7 @@ const _grabL = new THREE.Vector3()
 const _grabR = new THREE.Vector3()
 const _q1 = new THREE.Quaternion()
 const _q2 = new THREE.Quaternion()
+const _getUpQ = new THREE.Quaternion()
 const _sa = new THREE.Vector3()
 const _sb = new THREE.Vector3()
 const _midA = new THREE.Vector3()
@@ -124,6 +126,13 @@ export class Character {
   private staggerStrength = 0
   /** Seconds left of being thrown by a car / explosion (steering is off). */
   private knockT = 0
+
+  // --- ragdoll (R to test, car hits trigger it) ---------------------------
+  private rag: Ragdoll | null = null
+  /** Local joint rotations frozen when the ragdoll lets go, for the get-up blend. */
+  private ragPose = new Map<string, THREE.Quaternion>()
+  /** 1 → 0 while blending from the ragdoll pose back into the animation. */
+  private standBlend = 0
   private airTime = 0
   private footDiffL = 0 // smoothed ground-height diff under each foot
   private footDiffR = 0
@@ -203,7 +212,22 @@ export class Character {
    * staggers it. Steering is disabled for a beat while the knock plays out.
    */
   knock(vx: number, vz: number, strength: number) {
-    if (this.flying || this.swimming) return
+    if (this.flying || this.swimming || this.scripted) return
+    // Already tumbling: a car hitting it again just shoves the particles on
+    // (restarting the ragdoll every frame would pin it in place).
+    if (this.rag) {
+      for (const v of this.rag.vel) {
+        v.x += vx * 0.35; v.z += vz * 0.35; v.y += 0.35
+      }
+      return
+    }
+    const speed = Math.hypot(vx, vz)
+    // A hard hit (a car at speed) throws the body into a ragdoll, GTA style;
+    // a gentle bump just staggers him.
+    if (speed > CONFIG.ragdoll.knockThreshold) {
+      this.goRagdoll(vx, vz, 1.0 + strength * 2.4)
+      return
+    }
     this.velocity.x = vx
     this.velocity.z = vz
     this.velocity.y = Math.max(this.velocity.y, 1.2 + strength * 3.4)
@@ -245,6 +269,76 @@ export class Character {
     this.mantle = null; this.mantleBlend = 0
     this.pendingJumpT = 0; this.jumpBufferT = 0; this.coyoteT = 0; this.crouchAmt = 0
     this.group.rotation.set(0, yaw, 0)
+    this.rag?.stop()
+    this.rag = null
+    this.ragPose.clear()
+    this.standBlend = 0
+  }
+
+  /** True while the body is being simulated as a ragdoll. */
+  get ragdolling(): boolean { return this.rag !== null }
+
+  /**
+   * Throw the character into a GTA V-style ragdoll. Called by R (test) and by
+   * hard knocks (car hits). `vy` pops the body up a little.
+   */
+  goRagdoll(vx = this.velocity.x, vz = this.velocity.z, vy = 0) {
+    if (this.scripted) return
+    if (!this.rag) this.rag = new Ragdoll()
+    this.mantle = null
+    this.pendingJumpT = 0
+    this.flying = false
+    this.swimming = false
+    this.grounded = false
+    this.knockT = 0
+    this.standBlend = 0
+    this.ragPose.clear()
+    this.velocity.set(vx, vy, vz)
+    this.rag.start(this.rig, this.velocity)
+    this.speed = Math.hypot(vx, vz)
+  }
+
+  /** Step the ragdoll; hands back to the walk controller when it is done. */
+  private stepRagdoll(dt: number) {
+    const r = this.rag!
+    r.step(dt, this.ground, this.colliders)
+    r.writeToRig(this.rig)
+    this.speed = r.speed
+    this.velocity.set(0, 0, 0)
+    this.grounded = false
+    if (r.canGetUp) this.endRagdoll()
+  }
+
+  /** Stand the body back up where the ragdoll came to rest. */
+  private endRagdoll() {
+    const r = this.rag!
+    // Freeze the ragdoll's joint rotations for the get-up blend.
+    this.ragPose.clear()
+    for (const o of this.rigBones()) this.ragPose.set(o.uuid, o.quaternion.clone())
+
+    const p = r.center
+    const gy = this.ground(p.x, p.z, p.y)
+    this.group.quaternion.identity()
+    this.group.position.set(p.x, gy, p.z)
+    this.group.rotation.set(0, this.yaw, 0)
+    // Clean slate so the walk animation starts from rest, not from leftovers.
+    for (const o of this.rigBones()) o.rotation.set(0, 0, 0)
+    this.velocity.set(0, 0, 0)
+    this.speed = 0
+    this.grounded = true
+    this.landT = 0.2 // a small landing crouch as he pushes himself up
+    this.landStrength = 0.35
+    this.landSmooth = 0
+    this.standBlend = 1
+    r.stop()
+    this.rag = null
+  }
+
+  /** Joints the ragdoll writes and the get-up blend has to mix. */
+  private rigBones(): THREE.Object3D[] {
+    const r = this.rig
+    return [r.hips, r.spine, r.neck, r.head, r.armL, r.armR, r.foreL, r.foreR,
+      r.legL, r.legR, r.shinL, r.shinR, r.ankleL, r.ankleR]
   }
 
   /** Highest surface top at (x,z) reachable from refY (step-up aware), else 0. */
@@ -283,6 +377,11 @@ export class Character {
    *  `jump` is the edge-triggered jump press; `jumpHeld` enables ledge-grabbing. */
   step(dt: number, wishDir: THREE.Vector3, run: boolean, jump: boolean, jumpHeld = false, descend = false) {
     this.running = run
+    // Ragdoll owns the body: simulate the skeleton, no walk controller.
+    if (this.rag) {
+      this.stepRagdoll(dt)
+      return
+    }
     const pos = this.group.position
     if (this.flying) {
       this.stepFlight(dt, wishDir, run, jumpHeld, descend)
@@ -880,6 +979,9 @@ export class Character {
     const grounded = groundedOverride ?? this.grounded
     const r = this.rig
     const pos = this.group.position
+    // During the get-up blend the pose is rebuilt from rest every frame so
+    // the ragdoll's leftover Euler axes cannot leak into the walk pose.
+    if (this.standBlend > 0) for (const o of this.rigBones()) o.rotation.set(0, 0, 0)
     this.time += dt
     const t = this.time
     // Walk <-> run gait blend: 0 = walk cycle, 1 = full run cycle.
@@ -1613,6 +1715,21 @@ export class Character {
     if (this.seatParams.blend > 0.0005) {
       if (!this.seatRig) this.seatRig = makeSeatRig()
       applySeatPose(r, this.seatParams, this.seatRig)
+    }
+
+    // --- getting up after a ragdoll ----------------------------------------
+    // Mix the last ragdoll pose into the animation, 1 → 0 (GTA's get-up beat).
+    if (this.standBlend > 0) {
+      const s = 1 - this.standBlend
+      for (const o of this.rigBones()) {
+        const rag = this.ragPose.get(o.uuid)
+        if (!rag) continue
+        _getUpQ.setFromEuler(o.rotation)
+        rag.slerp(_getUpQ, s)
+        o.quaternion.copy(rag)
+      }
+      this.standBlend = Math.max(0, this.standBlend - dt / CONFIG.ragdoll.standTime)
+      if (this.standBlend === 0) this.ragPose.clear()
     }
   }
 

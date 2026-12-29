@@ -63,6 +63,22 @@ the network session, returning to the menu.
 | Mobile | left joystick | drag screen | hold RUN | JUMP |
 | Gamepad | left stick | right stick | RT | A |
 
+| Extra | Key | What it does |
+|---|---|---|
+| Ragdoll test | R | Throws the body into the GTA-style active ragdoll |
+| Enter / exit vehicle | F | Get in / out of the nearest car |
+| Fly (debug) | F2 | Toggle free flight |
+
+### Ragdoll
+
+R (or a car hitting you at speed) knocks the body into a 15-joint
+position-based ragdoll. It is an **active** ragdoll, not a limp corpse:
+muscle tone keeps the torso braced and the limbs gathered, falling fast it
+throws its hands toward the ground and tucks its head, it slides to a stop
+on the ground, then pushes itself back up and blends into the walk pose.
+Tuning lives in `CONFIG.ragdoll` (`src/game/character/ragdoll.ts`); the
+headless check is `node scripts/test-ragdoll.mjs`.
+
 ## Run it
 
 ```bash

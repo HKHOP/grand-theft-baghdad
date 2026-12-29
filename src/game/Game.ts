@@ -489,6 +489,13 @@ export function createGame(
       if (local.flying) local.velocity.y = Math.max(local.velocity.y, 0)
     }
 
+    // R: throw the body into a ragdoll (test key). A small stumble forward
+    // so the fall/brace/grab reads, instead of just buckling on the spot.
+    if (input.consumeRagdoll() && !cars.seated) {
+      const fx = Math.sin(local.yaw), fz = Math.cos(local.yaw)
+      local.goRagdoll(local.velocity.x + fx * 1.8, local.velocity.z + fz * 1.8, 1.3)
+    }
+
     // Interact (F / pad Y / touch ENTER): get in the nearest car, or get out.
     if (input.consumeInteract()) {
       const did = cars.tryInteract(local)

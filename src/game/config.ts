@@ -350,6 +350,25 @@ export const CONFIG = {
       { model: 'supra_mk4', x: 27.5, z: 54.5, yaw: Math.PI * 1.12 },
     ],
   },
+  // --- ragdoll (GTA V-style active ragdoll) ------------------------------
+  // A 15-particle PBD skeleton with muscle tone: it braces when falling,
+  // lands with friction, then gets back up. Press R in game to test.
+  ragdoll: {
+    gravity: -18, // m/s² (heavier than the walk controller: a body drops fast)
+    airDamp: 0.4, // 1/s linear damping in the air
+    iterations: 8, // PBD constraint iterations per substep
+    tone: 9, // 1/s² muscle-tone pull toward the braced posture
+    toneDamp: 2.5, // 1/s damping on the tone spring
+    braceHeight: 1.0, // m above the ground where the hands reach for it
+    neckAngle: 0.9, // rad (~52°) the head can bend off the spine
+    groundFriction: 7, // 1/s sliding friction once on the ground
+    restitution: 0.05, // bounce off ground/walls (bodies don't bounce much)
+    stillSpeed: 0.35, // m/s average speed below which the body counts as down
+    stillTime: 0.4, // s lying still before getting back up
+    maxTime: 6, // s: forced get-up after this long
+    standTime: 0.5, // s to blend from the ragdoll pose back into the animation
+    knockThreshold: 2.5, // m/s impact (car hits etc.) that triggers a ragdoll
+  },
   hud: {
     radarRange: 110, // metres from the player to the radar edge (real-scale blocks)
     radarHz: 24, // radar redraw rate (2D canvas)

@@ -24,6 +24,8 @@ export interface InputState {
   flyQueued: boolean
   /** Interact (F / pad Y / touch ENTER): enter or leave a vehicle. Edge-triggered. */
   interactQueued: boolean
+  /** Ragdoll test (R): throw the body into a ragdoll. Edge-triggered. */
+  ragdollQueued: boolean
 }
 
 type PointerLockCapable = HTMLElement & {
@@ -32,7 +34,7 @@ type PointerLockCapable = HTMLElement & {
 }
 
 export class InputManager {
-  state: InputState = { moveX: 0, moveZ: 0, run: false, jumpQueued: false, jumpHeld: false, descend: false, flyQueued: false, interactQueued: false }
+  state: InputState = { moveX: 0, moveZ: 0, run: false, jumpQueued: false, jumpHeld: false, descend: false, flyQueued: false, interactQueued: false, ragdollQueued: false }
   /** Virtual axes written by TouchControls; merged every frame. */
   touch = { x: 0, y: 0, run: false, jumpQueued: false, jumpHeld: false, interactQueued: false }
   /** Accumulated camera look (pixels), consumed once per frame. */
@@ -65,6 +67,7 @@ export class InputManager {
       if (!e.repeat && e.code === 'Space') this.state.jumpQueued = true
       if (!e.repeat && e.code === 'F2') { e.preventDefault(); this.state.flyQueued = true }
       if (!e.repeat && e.code === 'KeyF') this.state.interactQueued = true
+      if (!e.repeat && e.code === 'KeyR') this.state.ragdollQueued = true
       this.keys.add(e.code)
     })
     on('keyup', (e) => this.keys.delete(e.code))
@@ -262,6 +265,13 @@ export class InputManager {
     const i = this.state.interactQueued
     this.state.interactQueued = false
     return i
+  }
+
+  /** True once per ragdoll test press (R). */
+  consumeRagdoll(): boolean {
+    const r = this.state.ragdollQueued
+    this.state.ragdollQueued = false
+    return r
   }
 
   dispose() {

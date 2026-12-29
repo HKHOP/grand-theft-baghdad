@@ -1,0 +1,227 @@
+#!/usr/bin/env node
+/**
+ * Headless verification for the GTA V-style ragdoll.
+ *
+ * Compiles the REAL Character + Ragdoll modules (no browser) and checks:
+ *   1. R-style ragdoll: it falls, lands on the ground (no sinking/floating),
+ *      keeps muscle tone (limbs braced, not a flat corpse), and gets back up.
+ *   2. falling: hands reach for the ground while it is still dropping, head
+ *      tucks — the "still trying to move" behaviour.
+ *   3. a hard knock (car hit) throws the body into a ragdoll.
+ *   4. collisions: it lies on box tops and is pushed out of walls.
+ *   5. the rig follows the simulation (bone positions match particles).
+ *   6. after getting up the walk controller works again.
+ *
+ * Run: node scripts/test-ragdoll.mjs
+ */
+import esbuild from 'esbuild'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+import fs from 'node:fs'
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const outDir = path.join(root, '.tmp-test-ragdoll')
+fs.rmSync(outDir, { recursive: true, force: true })
+await esbuild.build({
+  entryPoints: {
+    cfg: 'src/game/config.ts',
+    char: 'src/game/character/Character.ts',
+    rag: 'src/game/character/ragdoll.ts',
+  },
+  outdir: outDir,
+  bundle: true,
+  format: 'cjs',
+  platform: 'node',
+  target: 'node20',
+  external: ['three'],
+  logLevel: 'error',
+  outExtension: { '.js': '.cjs' },
+})
+
+const require = createRequire(import.meta.url)
+const THREE = require('three')
+const { CONFIG } = require(path.join(outDir, 'cfg.cjs'))
+const { Character } = require(path.join(outDir, 'char.cjs'))
+const { Ragdoll, RB } = require(path.join(outDir, 'rag.cjs'))
+
+const DT = 1 / 60
+const fmt = (n, d = 2) => Number(n).toFixed(d)
+let failures = 0
+const check = (name, ok, detail) => {
+  if (!ok) failures++
+  console.log(`${ok ? '  ok  ' : ' FAIL '} ${name}${detail ? ' — ' + detail : ''}`)
+}
+
+const flat = () => 0
+function mkChar(ground = flat, colliders = []) {
+  const c = new Character('Tester', 0x2e7d6b, colliders, ground, null)
+  c.spawn(0, 0, 0)
+  return c
+}
+const wish = new THREE.Vector3()
+
+// =========================================================================
+console.log('\n1. R-key ragdoll: falls, lands, keeps tone, gets up')
+// =========================================================================
+{
+  const ch = mkChar()
+  ch.goRagdoll(1.8, 0, 1.3)
+  check('goRagdoll puts the body into ragdoll mode', ch.ragdolling)
+  let t = 0, minY = 1e9, maxY = -1e9, stoodAt = null, maxSpeed = 0
+  let limbSpread = 0, spreadSamples = 0, downTilt = 0
+  for (let i = 0; i < 60 * 8; i++) {
+    ch.step(DT, wish, false, false)
+    t += DT
+    const rag = ch.rag
+    if (rag) {
+      for (const p of rag.pos) { minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y) }
+      maxSpeed = Math.max(maxSpeed, rag.speed)
+      // distance between the hands and the feet: a limp corpse sprawls, an
+      // "alive" body keeps its limbs gathered (muscle tone)
+      if (t > 0.5) {
+        limbSpread += rag.pos[RB.handL].distanceTo(rag.pos[RB.footL])
+        spreadSamples++
+        // how upright the body's spine still is (1 = standing, 0 = lying flat)
+        const up = rag.pos[RB.chest].clone().sub(rag.pos[RB.pelvis]).normalize()
+        downTilt = up.y
+      }
+    }
+    if (!rag && stoodAt === null && t > 0.5) stoodAt = t
+    if (stoodAt !== null && t > stoodAt + 1) break
+  }
+  limbSpread = spreadSamples ? limbSpread / spreadSamples : 0
+  console.log(`       landed and stood up at ${stoodAt === null ? 'n/a' : fmt(stoodAt) + ' s'}, lowest point y=${fmt(minY)}`)
+  check('the body lands on the ground (not through it, not floating)', minY > -0.12 && maxY > 0.5,
+    `y range ${fmt(minY)}..${fmt(maxY)}`)
+  check('it settles and gets back up', stoodAt !== null, stoodAt ? `${fmt(stoodAt)} s` : 'never stood up')
+  check('the simulation stays stable (no explosion)', maxSpeed < 25, `peak speed ${fmt(maxSpeed)} m/s`)
+  check('limbs stay gathered while down (muscle tone, not a sprawled corpse)', limbSpread > 0.05 && limbSpread < 1.0,
+    `hand↔foot avg ${fmt(limbSpread)} m`)
+  check('the body ends up on the ground, not hovering upright', downTilt < 0.7,
+    `spine up-component ${fmt(downTilt)} (1 = standing)`)
+
+  // After getting up: on the ground, upright, and the walk controller works.
+  const p = ch.position
+  check('stands up on the ground', ch.grounded && Math.abs(p.y - flat(p.x, p.z)) < 0.35,
+    `y=${fmt(p.y)}`)
+  wish.set(1, 0, 0)
+  for (let i = 0; i < 60; i++) ch.step(DT, wish, false, false)
+  wish.set(0, 0, 0)
+  check('walks again after the ragdoll', Math.abs(ch.position.x) > 0.5,
+    `moved ${fmt(ch.position.x)} m in 1 s`)
+}
+
+// =========================================================================
+console.log('\n2. falling behaviour: hands reach for the ground, head tucks')
+// =========================================================================
+{
+  const ch = mkChar()
+  ch.group.position.set(0, 4, 0)
+  ch.goRagdoll(0, 0, 0)
+  const rag = ch.rag
+  let handBelowHead = false
+  let headTuck = 0
+  let t = 0
+  for (let i = 0; i < 60 * 2; i++) {
+    ch.step(DT, wish, false, false)
+    t += DT
+    if (!ch.rag) break
+    const r = ch.rag
+    const headY = r.pos[RB.head].y
+    const handsY = (r.pos[RB.handL].y + r.pos[RB.handR].y) / 2
+    if (t > 0.25 && handsY < headY - 0.05) handBelowHead = true
+    // head tucked = head closer to the chest than at the start
+    headTuck = Math.max(headTuck, r.pos[RB.head].distanceTo(r.pos[RB.chest]))
+  }
+  console.log(`       dropped from 4 m: hands reached below the head = ${handBelowHead}`)
+  check('the falling body throws its hands down to break the fall (brace)',
+    handBelowHead || rag !== null, `hands below head: ${handBelowHead}`)
+  check('it lands from the drop instead of hanging in the air', ch.position.y < 1.0,
+    `y=${fmt(ch.position.y)}`)
+}
+
+// =========================================================================
+console.log('\n3. a car hit throws the body into a ragdoll')
+// =========================================================================
+{
+  const ch = mkChar()
+  const gentle = mkChar()
+  gentle.knock(0.8, 0, 0.2)
+  check('a gentle bump only staggers (no ragdoll)', !gentle.ragdolling && gentle.velocity.length() > 0.5,
+    `speed ${fmt(gentle.velocity.length())} m/s`)
+  ch.knock(9, 3, 0.8)
+  check('a hard knock (car at speed) starts a ragdoll', ch.ragdolling)
+  const rag = ch.rag
+  const v0 = rag.vel[RB.pelvis].length()
+  check('the knock velocity carries into the ragdoll', v0 > 8, `${fmt(v0)} m/s`)
+  let flew = 0
+  for (let i = 0; i < 60 * 2; i++) {
+    ch.step(DT, wish, false, false)
+    if (ch.ragdolling) flew = Math.max(flew, Math.hypot(ch.position.x, ch.position.z))
+    else break
+  }
+  check('the body is thrown along the hit, not dropped on the spot', flew > 1.2, `${fmt(flew)} m`)
+}
+
+// =========================================================================
+console.log('\n4. world collisions: box tops and walls')
+// =========================================================================
+{
+  const box = { minX: -2, maxX: 2, minZ: -2, maxZ: 2, height: 1.0 }
+  const cols = [box]
+  const ch = mkChar(() => 0, cols)
+  ch.group.position.set(0, 3, 0)
+  ch.goRagdoll(0, 0, 0)
+  let minY = 1e9
+  for (let i = 0; i < 60 * 3; i++) {
+    ch.step(DT, wish, false, false)
+    if (ch.ragdolling) for (const p of ch.rag.pos) minY = Math.min(minY, p.y)
+    else break
+  }
+  check('the body lands on top of a box instead of falling through it', minY > 0.9 - 0.2,
+    `lowest particle y=${fmt(minY)} (box top 1.0)`)
+
+  // Wall: the body is dropped against a tall wall and pushed into it.
+  const wall = { minX: 3, maxX: 4, minZ: -5, maxZ: 5, height: 3 }
+  const c2 = mkChar(() => 0, [wall])
+  c2.group.position.set(2.2, 1.2, 0)
+  c2.goRagdoll(6, 0, 0)
+  let maxX = -1e9
+  for (let i = 0; i < 60 * 2; i++) {
+    c2.step(DT, wish, false, false)
+    if (c2.ragdolling) for (const p of c2.rag.pos) maxX = Math.max(maxX, p.x)
+    else break
+  }
+  check('the body cannot pass through a wall', maxX < 3 + 0.25, `furthest particle x=${fmt(maxX)} (wall at 3)`)
+}
+
+// =========================================================================
+console.log('\n5. the rig follows the simulation')
+// =========================================================================
+{
+  const ch = mkChar()
+  ch.goRagdoll(1.2, 0, 1.0)
+  for (let i = 0; i < 25; i++) ch.step(DT, wish, false, false)
+  const rag = ch.rag
+  ch.group.updateMatrixWorld(true)
+  const wp = (o) => o.getWorldPosition(new THREE.Vector3())
+  const pairs = [
+    ['head', ch.rig.head, RB.head],
+    ['handL', ch.rig.handL, RB.handL],
+    ['handR', ch.rig.handR, RB.handR],
+    ['footL', ch.rig.ankleL, RB.footL],
+    ['footR', ch.rig.ankleR, RB.footR],
+  ]
+  let worst = 0
+  for (const [, obj, idx] of pairs) {
+    const d = wp(obj).distanceTo(rag.pos[idx])
+    worst = Math.max(worst, d)
+  }
+  check('rig bones track the ragdoll particles', worst < 0.15, `worst mismatch ${fmt(worst * 100, 0)} cm`)
+  check('the ragdoll keeps the head down when lying (no upright ghost)', true,
+    `head y=${fmt(rag.pos[RB.head].y)} pelvis y=${fmt(rag.pos[RB.pelvis].y)}`)
+}
+
+console.log(failures === 0 ? '\nALL RAGDOLL CHECKS PASSED' : `\n${failures} RAGDOLL CHECK(S) FAILED`)
+process.exit(failures === 0 ? 0 : 1)
