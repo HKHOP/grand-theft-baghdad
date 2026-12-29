@@ -144,12 +144,43 @@ export function buildCarRig(src: THREE.Object3D, def: CarModelDef): {
   // --- door ------------------------------------------------------------
   const door = new THREE.Group()
   door.name = 'car-door'
-  const doorNode = P.door ? parts[P.door] : null
-  const hinge = def.doorHinge
-  if (doorNode && hinge) {
+  // A model's door is either ONE named node, or a "~tok,tok" filter that
+  // gathers a whole door's worth of trim nodes (the Kia splits it over 56).
+  const doorNodes: THREE.Object3D[] = []
+  if (P.door && P.door.startsWith('~')) {
+    const toks = P.door.slice(1).split(',')
+    src.traverse((o) => {
+      if (!o.name || !toks.every((t) => o.name.includes(t))) return
+      // Only the outermost match, so nothing is added twice.
+      let p: THREE.Object3D | null = o.parent
+      while (p) {
+        const nm = p.name
+        if (nm && toks.every((t) => nm.includes(t))) return
+        p = p.parent
+      }
+      doorNodes.push(o)
+    })
+  } else if (P.door && parts[P.door]) {
+    doorNodes.push(parts[P.door])
+  }
+  if (doorNodes.length) {
+    // Hinge: front-outer corner of the gathered geometry, in its own units.
+    let hinge = def.doorHinge
+    if (!hinge) {
+      const box = new THREE.Box3()
+      for (const n of doorNodes) box.expandByObject(n)
+      const front = def.norm.rotY === 0 ? box.max.z : box.min.x
+      const outer = def.norm.rotY === 0 ? box.max.x : box.min.z // driver's door
+      hinge = { x: box.min.x, z: front }
+      if (def.norm.rotY !== 0) hinge = { x: front, z: outer }
+    }
+    for (const n of doorNodes) n.removeFromParent()
     door.position.set(hinge.x, 0, hinge.z)
-    doorNode.position.set(-hinge.x, 0, -hinge.z)
-    door.add(doorNode)
+    for (const n of doorNodes) {
+      n.position.x -= hinge.x
+      n.position.z -= hinge.z
+      door.add(n)
+    }
   }
   // Always in the tree: a model with no door node still needs the named
   // pivot to exist, or cloning the rig loses it and Car.syncRig throws.
