@@ -558,6 +558,7 @@ export function createGame(
           local.clearSeatPose()
         }
         const sd = car.rig.def.seats[selfSeat]
+        local.yaw = car.yaw // world facing while seated (gaze is relative to it)
         local.setCameraLook(carCam.yaw, carCam.pitch)
         local.animateSeat(dt, {
           blend: 1, tuck: 0, reach: 0, twist: 0, steer: car.steerAngle, lean: 0.06,
@@ -610,6 +611,7 @@ export function createGame(
             p.char.clearSeatPose()
           }
           const sd = s.carObj.rig.def.seats[s.seat]
+          p.char.yaw = s.carObj.yaw
           p.char.animateSeat(dt, {
             blend: 1, tuck: 0, reach: 0, twist: 0, steer: s.carObj.steerAngle, lean: 0.06,
             driver: sd?.driver === true,
@@ -658,6 +660,7 @@ export function createGame(
             p.char.clearSeatPose()
           }
           const sd = car.rig.def.seats[seat]
+          p.char.yaw = car.yaw
           p.char.animateSeat(dt, {
             blend: 1, tuck: 0, reach: 0, twist: 0, steer: car.steerAngle, lean: 0.06,
             driver: sd?.driver === true,

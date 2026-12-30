@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { CONFIG, driverSeatIndex, type CarModelDef } from '../config'
+import { CONFIG, driverSeatIndex, seatedRootOffsetY, type CarModelDef } from '../config'
 import type { CharacterRig } from './buildCharacter'
 
 /**
@@ -13,6 +13,13 @@ import type { CharacterRig } from './buildCharacter'
  * puts each hand on a real point of the car — the steering rim (which the
  * hands ride as the wheel turns) and the dash START button.
  */
+/** Seated fit, read once from config (see CONFIG.car.seat*). */
+const CAR_SEAT = {
+  recline: CONFIG.car.seatRecline,
+  thigh: CONFIG.car.seatThigh,
+  knee: CONFIG.car.seatKnee,
+}
+
 export interface SeatPoseParams {
   /** 0 = whatever the normal rig pose is, 1 = fully seated driver. */
   blend: number
@@ -53,6 +60,8 @@ export interface SeatRig {
   /** Arm segment lengths (already × bodyScale, like the rig). */
   l1: number
   l2: number
+  /** Torso recline for this model (rad) — overrides the global default. */
+  recline: number
 }
 
 export function makeSeatRig(def?: CarModelDef): SeatRig {
@@ -76,14 +85,18 @@ export function makeSeatRig(def?: CarModelDef): SeatRig {
       .addScaledVector(e2, Math.sin(a) * A.steerRim)
   }
   const BS = CONFIG.player.bodyScale
+  // The seated rig root sits `seatDrop` BELOW the seat anchor, so everything
+  // in the car frame is that much higher in the root's local space.
+  const up = new THREE.Vector3(0, -seatedRootOffsetY(A, driverSeatIndex(A)), 0)
   return {
-    gripL: onRim(A.gripL).sub(seat),
-    gripR: onRim(A.gripR).sub(seat),
-    starter: new THREE.Vector3(A.starter.x, A.starter.y, A.starter.z).sub(seat),
-    wheelCenter: centre.sub(seat),
+    gripL: onRim(A.gripL).sub(seat).add(up),
+    gripR: onRim(A.gripR).sub(seat).add(up),
+    starter: new THREE.Vector3(A.starter.x, A.starter.y, A.starter.z).sub(seat).add(up),
+    wheelCenter: centre.sub(seat).add(up),
     wheelAxis: axis,
     l1: 0.3 * BS, // shoulder → elbow (buildArm)
     l2: 0.31 * BS, // elbow → hand anchor
+    recline: A.recline ?? CONFIG.car.seatRecline,
   }
 }
 
@@ -342,7 +355,9 @@ export function applySeatPose(rig: CharacterRig, p: SeatPoseParams, s: SeatRig) 
     // Seated, remember the side on the beat so the next frame cannot flip it.
     // Standing, the body is still stepping in, so the choice stays free and
     // the hysteresis above keeps it steady.
-    if (!p.doorArm) p.doorArm = best.side
+    // Only lock the hand once it can actually reach the handle: while the door
+    // is still swinging the nearer shoulder can legitimately change.
+    if (!p.doorArm && best.err < 0.01) p.doorArm = best.side
     doorLastPose = { side: best.side, pose: { ...best.pose }, twist: best.tw * doorReach }
     // Smooth the SOLVED pose itself: the IK can hop between branches from
     // one frame to the next (same hand position, elbow flipped), and mixing a
@@ -395,15 +410,15 @@ function applySeatedBody(rig: CharacterRig, p: SeatPoseParams, s: SeatRig, k: nu
   const lean = p.lean
   const tuck = p.tuck
   // Pelvis tips back a touch when seated; the spine pays for the reach lean.
-  mix(rig.hips, 'x', THREE.MathUtils.lerp(-0.07, -0.16, tuck))
-  mix(rig.spine, 'x', lean + 0.06 + 0.3 * tuck)
+  mix(rig.hips, 'x', THREE.MathUtils.lerp(-0.07, -0.16, tuck) - s.recline * 0.5)
+  mix(rig.spine, 'x', lean + 0.06 + 0.3 * tuck - s.recline)
   mix(rig.spine, 'z', 0)
   mix(rig.spine, 'y', 0)
 
   // Thighs forward, knees bent, feet on the floor / pedals — with the knees
   // drawn up by `tuck` while climbing through the doorway.
-  const thigh = THREE.MathUtils.lerp(-1.34, -1.66, tuck)
-  const knee = THREE.MathUtils.lerp(1.16, 1.92, tuck)
+  const thigh = THREE.MathUtils.lerp(CAR_SEAT.thigh, -1.66, tuck)
+  const knee = THREE.MathUtils.lerp(CAR_SEAT.knee, 1.92, tuck)
   mix(rig.legL, 'x', thigh)
   mix(rig.legR, 'x', thigh)
   mix(rig.legL, 'z', 0.1 * (1 - tuck * 0.6))
@@ -448,8 +463,13 @@ function applySeatedBody(rig: CharacterRig, p: SeatPoseParams, s: SeatRig, k: nu
   const root = rig.group
   const gripRot = (grip: THREE.Vector3, out: THREE.Vector3) => {
     out.copy(grip).sub(s.wheelCenter)
-    if (Math.abs(p.steer) > 1e-4) {
-      _q.setFromAxisAngle(s.wheelAxis, p.steer)
+    // Same angle AND sign the visual steering wheel turns by (Car.ts): a
+    // positive road-wheel angle is a LEFT turn, which is a counter-clockwise
+    // turn of the rim seen from the driver — a negative turn about the
+    // column axis. The hands then ride the rim exactly.
+    const turn = -p.steer * CONFIG.car.steerWheelGain
+    if (Math.abs(turn) > 1e-4) {
+      _q.setFromAxisAngle(s.wheelAxis, turn)
       out.applyQuaternion(_q)
     }
     return out.add(s.wheelCenter)

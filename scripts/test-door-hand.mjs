@@ -47,7 +47,7 @@ await esbuild.build({
 })
 const require = createRequire(import.meta.url)
 const THREE = require('three')
-const { CONFIG, seatStandSpot } = require(path.join(outDir, 'cfg.cjs'))
+const { CONFIG, CAR_SCALE, seatStandSpot } = require(path.join(outDir, 'cfg.cjs'))
 const { Cars } = require(path.join(outDir, 'cars.cjs'))
 const { Car } = require(path.join(outDir, 'car.cjs'))
 const { Character } = require(path.join(outDir, 'char.cjs'))
@@ -196,7 +196,7 @@ console.log('\n1. every seat has a handle on its door')
       const h = doorGripAt(def, i, 0, false)
       if (!h) { okAll = false; continue }
       const sd = def.seats[i]
-      if (!(Math.abs(h.x) > Math.abs(sd.x) + 0.3 && h.y > 0.55 && h.y < 1.35)) okAll = false
+      if (!(Math.abs(h.x) > Math.abs(sd.x) + 0.3 * CAR_SCALE && h.y > 0.55 * CAR_SCALE && h.y < 1.35 * CAR_SCALE)) okAll = false
       rows.push(`s${i}:(${fmt(h.x, 2)}, ${fmt(h.y, 2)}, ${fmt(h.z, 2)})`)
     }
     check(`${type} — ${def.seats.length} handles on the skin at sill height`, okAll, rows.join(' '))

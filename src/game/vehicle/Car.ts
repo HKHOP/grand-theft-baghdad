@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { CONFIG } from '../config'
+import { CONFIG, CAR_SCALE as C_SCALE } from '../config'
 import type { BoxCollider } from '../world/types'
 import type { CarRig } from './CarModel'
 import { CarPhysics, type CarControl, type WheelSet, type WheelGeom } from './CarPhysics'
@@ -48,12 +48,12 @@ export class Car {
     // declared axle/track (models whose wheels are baked into the body mesh).
     let wheelBase = def.wheels?.wheelBase ?? halfL * 1.24
     let track = def.wheels?.track ?? halfW * 1.72
-    let radius = def.wheels?.radius ?? Math.max(0.3, bodyH * 0.25)
+    let radius = def.wheels?.radius ?? Math.max(0.3 * C_SCALE, bodyH * 0.25)
     if (!def.wheels && rig.wheels.length === 4) {
       const q = rig.wheels.map((w) => normPoint(def, w.pivot.position))
       wheelBase = Math.abs((q[0].z + q[1].z) / 2 - (q[2].z + q[3].z) / 2) || wheelBase
       track = Math.abs((q[0].x + q[2].x) / 2 - (q[1].x + q[3].x) / 2) || track
-      radius = Math.max(0.25, q[0].y) || radius
+      radius = Math.max(0.25 * C_SCALE, q[0].y) || radius
     }
     this.wheelRadius = radius
     const hw = track / 2, hb = wheelBase / 2
@@ -212,7 +212,10 @@ export class Car {
     for (let i = 0; i < r.doors.length && i < r.def.doors.length; i++) {
       r.doors[i].rotation.y = r.def.doors[i].open * (this.doorsOpen[i] ?? 0)
     }
-    r.steer.rotation.z = p.steerAngle * 2.4
+    // Steering wheels turn the opposite way about their column axis to the
+    // road-wheel yaw (see the axis comment in makeSeatRig): a right turn is
+    // a clockwise turn of the rim from the driver's seat.
+    r.steer.rotation.z = -p.steerAngle * C.steerWheelGain
 
     const sc = r.def?.norm?.scale || 1
     const states = p.wheelStates

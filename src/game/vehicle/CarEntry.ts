@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { CONFIG, seatStandSpot, type CarModelDef } from '../config'
+import { CONFIG, CAR_SCALE, seatStandSpot, seatedRootOffsetY, type CarModelDef } from '../config'
 import type { Character } from '../character/Character'
 import type { SeatPoseParams } from '../character/seatPose'
 import type { Car } from './Car'
@@ -83,7 +83,7 @@ export class CarEntry {
   /** Seated rest pose of the rig root inside the seat anchor. */
   private seatBase = new THREE.Vector3()
   /** How far the body leans over toward the door to reach its handle (m). */
-  private static readonly REACH_SLIDE = 0.34
+  private static readonly REACH_SLIDE = 0.34 // the BODY is not scaled, so neither is its lean
   /** How long the hand takes to let go and the body to sit back (s). */
   private static readonly DOOR_RELEASE = 0.3
   /** 1 = hand on the door, 0 = off. Eased in by the beat, out after it. */
@@ -201,7 +201,8 @@ export class CarEntry {
         const sy = this.seatBase.y
         char.group.position.set(
           sx * (1 - e),
-          sy * (1 - e) + Math.sin(u * Math.PI) * 0.1, // small hop over the sill
+          // Ends on the seated root height (seatDrop below the anchor).
+          sy * (1 - e) + seatedRootOffsetY(def, seat) * e + Math.sin(u * Math.PI) * 0.1,
           sz * (1 - e),
         )
         char.group.rotation.y = angleLerp(STAND_YAW, 0, e)
@@ -284,10 +285,15 @@ export class CarEntry {
         this.pose.lean = 0.06 + 0.34 * this.pose.tuck
         const sx = spotCfg.x - sd.x
         const sz = spotCfg.z - sd.z
-        const sy = -sd.y
+        // Start from where the body actually sits (seatDrop below the anchor)
+        // so the step-out does not snap up by that offset on the first frame.
+        const sy = this.seatBase.y
+        // Ends at ground level in the anchor's frame, which is where detach()
+        // hands the rig back to the scene.
+        const groundLocal = -sd.y
         char.group.position.set(
           sx * e,
-          sy * e + Math.sin(u * Math.PI) * 0.1,
+          sy + (groundLocal - sy) * e + Math.sin(u * Math.PI) * 0.1,
           sz * e,
         )
         char.group.rotation.y = angleLerp(0, STAND_YAW, e)
@@ -324,6 +330,12 @@ export class CarEntry {
         break
       }
     }
+
+    // While the rig is parented to the seat it shares the car's axes, so its
+    // WORLD facing is the car's yaw plus the local one. Keep `char.yaw` in
+    // step — the gaze (head/neck look-at-camera) is measured against it, and
+    // a stale yaw from the walk-up made the head twist to a wrong direction.
+    if (char.group.parent === anchor) char.yaw = car.yaw + char.group.rotation.y
 
     // --- door-hand release tween ------------------------------------------
     // After a door beat ends the hand lets go and the body settles back over
@@ -363,7 +375,7 @@ export class CarEntry {
     this.phase = p
     this.t = 0
     // The climb ends ON the seat, so that is where the body rests from now on.
-    if (p === 'settle') this.seatBase.set(0, 0, 0)
+    if (p === 'settle' && this.ctx) this.seatBase.set(0, seatedRootOffsetY(this.ctx.car.rig.def, this.ctx.seat), 0)
     // Letting go of the door is a tween, not a cut: the fade keeps running
     // through the next beat (see update) and settles the body back on the
     // seat instead of snapping it there.
@@ -437,7 +449,7 @@ export class CarEntry {
       const slide = this.slideFor(ctx, def, seat) * e
       ctx.char.group.position.set(
         this.seatBase.x + this.doorSide * slide,
-        this.seatBase.y - 0.04 * e,
+        this.seatBase.y - 0.04 * CAR_SCALE * e,
         this.seatBase.z,
       )
     } else {
@@ -470,12 +482,12 @@ export class CarEntry {
     const need = Math.abs(h.x - (sd.x + side * 0.19)) - planar
     // Body half-width (shoulder) + the extra reach of the torso lean + skin:
     // the body must never slide into the door panel.
-    const room = Math.abs(h.x) - Math.abs(sd.x) - 0.30
-    return Math.max(0, Math.min(CarEntry.REACH_SLIDE, room, need + 0.06))
+    const room = Math.abs(h.x) - Math.abs(sd.x) - 0.22 // shoulder half-width + lean
+    return Math.max(0.05, Math.min(CarEntry.REACH_SLIDE, room, need + 0.06))
   }
 
   /** How far the body stands off the door skin while a hand is on the handle. */
-  private static readonly REACH_STANDOFF = 0.24
+  private static readonly REACH_STANDOFF = 0.26 // body clearance: the BODY is not scaled
 
   /** Which way the seat's door is in the car frame (+1 / −1). */
   private seatDoorSide(def: CarModelDef, seat: number): number {
@@ -492,7 +504,7 @@ export class CarEntry {
     const side = sd.x >= 0 ? 1 : -1
     const spot = seatStandSpot(def, seat)
     const goalX = h.x + side * CarEntry.REACH_STANDOFF
-    const goalZ = h.z + 0.08
+    const goalZ = h.z + 0.08 * CAR_SCALE
     const lx = spot.x + (goalX - spot.x) * u
     const lz = spot.z + (goalZ - spot.z) * u
     const cy = Math.cos(car.yaw), sy = Math.sin(car.yaw)

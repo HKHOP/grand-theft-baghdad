@@ -45,6 +45,11 @@ export interface CarModelDef {
   seats: SeatDef[]
   /** Door pivots (up to four; seats point into this list). */
   doors: DoorDef[]
+  /** Seat cushion height above the car's ground (m, pre-scale) when it is not
+   *  the seat anchor's own y (the charger's anchor sits at the floor pan). */
+  cushion?: number
+  /** Torso recline when seated (rad) — the low-roofed coupes need more. */
+  recline?: number
   steer: { x: number; y: number; z: number }
   steerAxis: [number, number, number]
   steerRim: number
@@ -53,6 +58,53 @@ export interface CarModelDef {
   starter: { x: number; y: number; z: number }
   /** GLB material names of the lamp lenses. */
   lamps: { brake: string[]; head: string[] }
+}
+
+/**
+ * World scale for the cars.
+ *
+ * The GLBs are authored at real-world size, but the character rig is baked at
+ * 0.68× a real body (see CONFIG.player.bodyScale) and the map's lanes are real
+ * widths — so a true-scale car next to our 1.26 m character reads as a monster
+ * truck, wider than the street looks. Every length in a model def goes through
+ * `scaleModel` below, so the physics (wheelbase / track / tyre radius), the
+ * seat and door anchors and the steering column all stay consistent with the
+ * mesh. Metre-based tuning that hangs off the car (cameras, entry reach, door
+ * stand-off) is scaled with CONFIG.car itself.
+ */
+export const CAR_SCALE = 0.72
+
+/** Scale every length inside a car model def by `k`. */
+function scaleModel(def: CarModelDef, k: number): CarModelDef {
+  const s = (v: number) => v * k
+  const scaled: CarModelDef = {
+    ...def,
+    norm: { ...def.norm, scale: def.norm.scale * k, x: s(def.norm.x), y: s(def.norm.y), z: s(def.norm.z) },
+    seats: def.seats.map((sd) => ({ ...sd, x: s(sd.x), y: s(sd.y), z: s(sd.z) })),
+    doors: def.doors.map((d): DoorDef => ({
+      ...d,
+      hinge: { x: s(d.hinge.x), z: s(d.hinge.z) },
+      ...(d.cut
+        ? {
+            cut: {
+              x0: s(d.cut.x0), x1: s(d.cut.x1), y0: s(d.cut.y0),
+              y1: s(d.cut.y1), z0: s(d.cut.z0), z1: s(d.cut.z1),
+            },
+          }
+        : {}),
+    })),
+    steer: { x: s(def.steer.x), y: s(def.steer.y), z: s(def.steer.z) },
+    starter: { x: s(def.starter.x), y: s(def.starter.y), z: s(def.starter.z) },
+    steerRim: s(def.steerRim),
+  }
+  if (def.wheels) {
+    scaled.wheels = {
+      wheelBase: s(def.wheels.wheelBase),
+      track: s(def.wheels.track),
+      radius: s(def.wheels.radius),
+    }
+  }
+  return scaled
 }
 
 /** Index of the driving seat (the one flagged `driver`, else 0). */
@@ -65,7 +117,8 @@ export function driverSeatIndex(def: CarModelDef): number {
 export function seatStandSpot(def: CarModelDef, seatIdx: number): { x: number; z: number } {
   const s = def.seats[seatIdx] ?? def.seats[0]
   const side = s.x >= 0 ? 1 : -1
-  return { x: s.x + side * 1.23, z: s.z + 0.21 }
+  // Stand-off from the seat centre to the kerb, in car-scale metres.
+  return { x: s.x + side * 1.23 * CAR_SCALE, z: s.z + 0.21 * CAR_SCALE }
 }
 /** Driver's door stand spot. */
 export function standSpotOf(def: CarModelDef): { x: number; z: number } {
@@ -76,6 +129,7 @@ export function standSpotOf(def: CarModelDef): { x: number; z: number } {
 const CHARGER: CarModelDef = {
   glb: 'charger',
   type: 'muscle',
+  cushion: 0.50, // its seat anchor was measured at the floor pan, not the cushion
   wheels: { wheelBase: 3.04, track: 1.7, radius: 0.373 },
   norm: { rotY: 0, scale: 1, x: 0, y: 0, z: 0 },
   parts: {
@@ -119,6 +173,7 @@ const CHARGER: CarModelDef = {
 const HILUX: CarModelDef = {
   glb: 'hilux',
   type: 'pickup',
+  cushion: 0.44, // its seat anchor is already the cushion top
   // raw front is −Z: rotate 180° so +Z is forward, and re-centre the length
   norm: { rotY: Math.PI, scale: 1, x: 0, y: 0, z: 0.235 },
   parts: {
@@ -157,16 +212,16 @@ const HILUX: CarModelDef = {
 const GR_SUPRA: CarModelDef = {
   glb: 'gr_supra',
   type: 'sports',
+  cushion: 0.46, // low sports-car seat
   norm: { rotY: 0, scale: 1, x: 0, y: 0, z: -0.17 },
   parts: {
     body: null, steer: null,
     wheels: ['WheelFtL', 'WheelFtR', 'WheelBkL', 'WheelBkR'],
   },
+  // Two-seater coupe: driver + passenger only.
   seats: [
     { x: 0.37, y: 0.02, z: -0.15, door: 0, driver: true },
     { x: -0.37, y: 0.02, z: -0.15, door: 1 },
-    { x: 0.32, y: 0.05, z: -0.70, door: 0 },
-    { x: -0.32, y: 0.05, z: -0.70, door: 1 },
   ],
   // No door nodes in the loft: both doors are carved out of the body shell
   // (a coupe has one long door per side, shared by the rear seats).
@@ -195,16 +250,17 @@ const GR_SUPRA: CarModelDef = {
 const SUPRA_MK4: CarModelDef = {
   glb: 'supra_mk4',
   type: 'sports',
+  cushion: 0.40, // low sports-car seat
+  recline: 0.58, // lowest roof of the fleet — the driver tips back further
   norm: { rotY: 0, scale: 1, x: 0, y: 0, z: 0.019 },
   parts: {
     body: null, steer: null,
     wheels: ['Object_19', 'Object_21', 'Object_18', 'Object_20'],
   },
+  // Two-seater coupe: driver + passenger only.
   seats: [
     { x: 0.34, y: -0.09, z: -0.15, door: 0, driver: true },
     { x: -0.34, y: -0.09, z: -0.15, door: 1 },
-    { x: 0.28, y: -0.05, z: -0.70, door: 0 },
-    { x: -0.28, y: -0.05, z: -0.70, door: 1 },
   ],
   doors: [
     { node: null, cut: { x0: 0.66, x1: 0.98, y0: 0.15, y1: 0.95, z0: -0.90, z1: 0.55 },
@@ -222,6 +278,20 @@ const SUPRA_MK4: CarModelDef = {
     brake: ['TOYOTA_SUPRA_BRAKE_LIGHT'],
     head: ['TOYOTA_SUPRA_HEADLIGHT_BASE_CHROME', 'TOYOTA_SUPRA_MAIN_LIGHT'],
   },
+}
+
+/**
+ * Seated root offset (anchor-local y) that puts a driver's hips on the seat
+ * cushion. The rig root is at the character's feet, so the hips sit
+ * `seatHipHeight` above it; the cushion comes from the model (its own
+ * `cushion`, else the seat anchor height), and the anchor itself may be
+ * elsewhere in the car frame (the charger's sits at the floor pan).
+ */
+export function seatedRootOffsetY(def: CarModelDef, seatIdx: number): number {
+  const sd = def.seats[seatIdx] ?? def.seats[0]
+  const cushion = def.cushion !== undefined ? def.cushion * CAR_SCALE : sd.y
+  const rootCarY = cushion + CONFIG.car.hipRadius - CONFIG.car.seatHipHeight
+  return rootCarY - sd.y
 }
 
 export const CONFIG = {
@@ -352,7 +422,17 @@ export const CONFIG = {
     // Prompt + interact reach, measured from the driver's door (car-local
     // x = +1.06 is the door skin). Wide enough to grab it from the kerb
     // side without having to hug the paint.
-    enterRange: 2.6,
+    enterRange: 2.6 * CAR_SCALE,
+    // Seated pose fit. The cars are authored at CAR_SCALE while the character
+    // keeps its own size, so the cabin is tighter than the rig was tuned for:
+    // the body sinks into the seat (`drop`) and the torso reclines (`recline`)
+    // so the hips land on the cushion and the head stays under the roof.
+    seatHipHeight: 0.638, // hip joint height above the rig root when seated (m)
+    hipRadius: 0.05, // pelvis radius: the hips ride this far above the cushion
+    seatDrop: 0.22, // legacy uniform sink (used when a model has no cushion)
+    seatRecline: 0.38, // radians the torso tips back (keeps the head in under the roof)
+    seatThigh: -1.15, // hip fold (rad)
+    seatKnee: 1.75, // knee fold (rad)
     // Where the driver stands to get in (car-local x,z) — just outside the
     // open door, on the left. The rig walks itself there. Genuinely tunable.
     standSpot: { x: 1.62, z: 0.18 },
@@ -373,13 +453,13 @@ export const CONFIG = {
     // (+Z forward, +X left, +Y up, origin on the ground between the wheels);
     // every anchor is in that normalised frame, measured from the mesh.
     models: {
-      charger: CHARGER,
-      hilux: HILUX,
-      gr_supra: GR_SUPRA,
-      supra_mk4: SUPRA_MK4,
+      charger: scaleModel(CHARGER, CAR_SCALE),
+      hilux: scaleModel(HILUX, CAR_SCALE),
+      gr_supra: scaleModel(GR_SUPRA, CAR_SCALE),
+      supra_mk4: scaleModel(SUPRA_MK4, CAR_SCALE),
     },
     // Shortcut for the paths that only care about the reference car.
-    anchors: CHARGER,
+    anchors: scaleModel(CHARGER, CAR_SCALE),
     // --- vehicle physics (GTA V handling model) ----------------------------
     // The numbers that define how a car DRIVES live on its vehicle class
     // (vehicle/vehicleTypes.ts — real GTA V stock handling profiles). What
@@ -432,9 +512,10 @@ export const CONFIG = {
       headGlow: 4.5, // headlights (OFF for now: a day/night cycle drives this)
     },
     // Camera while driving (chase framing).
-    camDistance: 7.2,
+    steerWheelGain: 2.4, // steering-wheel (and hand) turn per radian of road-wheel angle
+    camDistance: 7.2 * CAR_SCALE,
     camPitch: 0.24,
-    camEye: 1.15,
+    camEye: 1.15 * CAR_SCALE,
     // Where each parked car starts (world x,z + heading). Near spawn so the
     // Hellcat is the first thing you find.
     spawns: [

@@ -1,12 +1,12 @@
 import * as THREE from 'three'
-import { CONFIG } from '../config'
+import { CONFIG, CAR_SCALE } from '../config'
 import { rayBoxHit, SmoothFollow } from '../camera/ThirdPersonCamera'
 import type { BoxCollider } from '../world/types'
 import type { Car } from './Car'
 
 const C = CONFIG.car
 /** Near-plane clearance: a wall hugging the car may pull the boom this close. */
-const CAM_MIN_BOOM = 0.3
+const CAM_MIN_BOOM = 0.3 * CAR_SCALE
 /** Two-pole follow rate (1/s) for the chase point — hides the 60 Hz staircase. */
 const CAM_FOLLOW = 34
 
@@ -46,7 +46,7 @@ export class CarCamera {
   }
 
   applyZoom(steps: number) {
-    this.distance = THREE.MathUtils.clamp(this.distance + steps * 1.1, 4.2, 14)
+    this.distance = THREE.MathUtils.clamp(this.distance + steps * 1.1 * CAR_SCALE, 4.2 * CAR_SCALE, 14 * CAR_SCALE)
   }
 
   reset() {
@@ -107,14 +107,14 @@ export class CarCamera {
         const t = rayBoxHit(eyeX, eyeY, eyeZ, dirX, dirY, dirZ, boomGoal, b)
         if (t < hit) hit = t
       }
-      if (hit < boomGoal) boomGoal = Math.max(CAM_MIN_BOOM, hit - 0.25)
+      if (hit < boomGoal) boomGoal = Math.max(CAM_MIN_BOOM, hit - 0.25 * CAR_SCALE)
     }
     if (hardSnap || boomGoal < this.boom) this.boom = boomGoal
     else this.boom += (boomGoal - this.boom) * (1 - Math.exp(-5.5 * dt))
 
     const camX = eyeX + dirX * this.boom
     const camZ = eyeZ + dirZ * this.boom
-    const camY = Math.max(0.5, eyeY + dirY * this.boom)
+    const camY = Math.max(0.5 * CAR_SCALE, eyeY + dirY * this.boom)
 
     if (this.pos.lengthSq() === 0) this.snapTo(camX, camY, camZ, eyeX, eyeY, eyeZ)
     this.pos.set(camX, camY, camZ)

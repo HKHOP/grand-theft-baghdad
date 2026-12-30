@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import type { CarModelDef } from '../config'
+import { CAR_SCALE, type CarModelDef } from '../config'
 
 /**
  * Where a seat's door handle sits — the exact point the body's hand goes to
@@ -53,20 +53,20 @@ export function doorGripAt(
     const mid = (d.cut.z0 + d.cut.z1) / 2
     const free = d.hinge.z > mid ? d.cut.z0 : d.cut.z1
     hz = free + (mid - free) * 0.16
-    hy = d.cut.y0 + (d.cut.y1 - d.cut.y0) * 0.52
+    hy = d.cut.y0 + (d.cut.y1 - d.cut.y0) * 0.82 // handle sits high on the door, under the window
     // Nudge the point just inside the skin so the palm rests ON the handle
     // rather than floating outside the door.
-    hx -= side * 0.04
+    hx -= side * 0.04 * CAR_SCALE
   } else {
-    hx = side * (Math.abs(sd.x) + 0.62)
-    hy = 0.95
-    hz = sd.z - 0.28
+    hx = side * (Math.abs(sd.x) + 0.62 * CAR_SCALE)
+    hy = 0.95 * CAR_SCALE /* node-door fallback: sill height */
+    hz = sd.z - 0.28 * CAR_SCALE
   }
   // A handle far behind the seat is out of anyone's reach: keep it within
   // arm's way of the occupant (long coupe doors).
   hz = Math.max(sd.z - 0.34, Math.min(sd.z + 0.34, hz))
   // Inside, it is the same handle through the door skin (a hand's width in).
-  if (inside) hx -= side * 0.05
+  if (inside) hx -= side * 0.05 * CAR_SCALE
 
   const a = d.open * frac
   const dx = hx - d.hinge.x

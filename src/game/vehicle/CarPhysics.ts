@@ -1,4 +1,4 @@
-import { CONFIG } from '../config'
+import { CONFIG, CAR_SCALE } from '../config'
 import type { BoxCollider } from '../world/types'
 import {
   driveCurve, driveSplit, dragDecel, gearRatio, torqueCurve, tractionCurve,
@@ -183,8 +183,8 @@ export class CarPhysics {
 
     const wb = Math.abs((wheels[0].lz + wheels[1].lz) / 2 - (wheels[2].lz + wheels[3].lz) / 2)
     const tr = Math.abs((wheels[0].lx + wheels[2].lx) / 2 - (wheels[1].lx + wheels[3].lx) / 2)
-    this.wheelBase = wb > 1.2 ? wb : 2.9
-    this.track = tr > 1.0 ? tr : 1.7
+    this.wheelBase = wb > 1.2 * CAR_SCALE ? wb : 2.9 * CAR_SCALE
+    this.track = tr > 1.0 * CAR_SCALE ? tr : 1.7 * CAR_SCALE
 
     // Suspension: static sag from fSuspensionForce (soft = more sag), spring
     // rate that holds the car at that sag, dampers as a fraction of critical.
