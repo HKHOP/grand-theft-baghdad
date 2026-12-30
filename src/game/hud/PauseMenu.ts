@@ -68,7 +68,7 @@ function fmtDistance(m: number) {
   return m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${m.toFixed(1)} m`
 }
 function modeLabel(mode: GameMode) {
-  return mode === 'solo' ? 'Solo Patrol' : mode === 'host' ? 'Hosting a Room' : 'Joined a Room'
+  return mode === 'solo' ? 'Sandbox Mode' : mode === 'host' ? 'Hosting a Room' : 'Joined a Room'
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -267,7 +267,7 @@ export class PauseMenu {
     const hm = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`
     this.timeEl.textContent = `${day} ${hm}`
     this.metaEl.textContent = f.mode === 'solo'
-      ? 'FREE ROAM · SOLO'
+      ? 'SANDBOX MODE · FREE ROAM'
       : `${f.mode === 'host' ? 'HOSTING' : 'JOINED'} · ${f.code || 'ROOM'}`
     const me = f.players.find((p) => p.me)
     this.avatarEl.style.setProperty('--pcolor', hex(me?.color ?? 0x2e7d6b))
@@ -305,7 +305,7 @@ export class PauseMenu {
       case 'room':
         return f.mode === 'solo'
           ? [
-              { id: 'solo', label: 'Solo Session' },
+              { id: 'solo', label: 'Sandbox Mode' },
               { id: 'players', label: 'Players', value: '1' },
               { id: 'connection', label: 'Connection', value: 'Local' },
             ]
@@ -333,6 +333,8 @@ export class PauseMenu {
 
     // Tabs
     for (const b of this.tabsEl.querySelectorAll<HTMLButtonElement>('.ptab')) {
+      // Sandbox has no room — that tab is the local session instead.
+      if (b.dataset.tab === 'room') b.textContent = f.mode === 'solo' ? 'Sandbox' : 'Room'
       const on = b.dataset.tab === this.tab
       b.classList.toggle('active', on)
       b.setAttribute('aria-selected', on ? 'true' : 'false')
@@ -692,22 +694,31 @@ export class PauseMenu {
       } else if (rowId === 'host') {
         append(wrap, this.detailHead('Hosting & Joining'))
         append(wrap,
-          this.detailText('Rooms are peer-to-peer: the host runs the simulation and broadcasts snapshots to everyone. There is no server and no bill — and no host migration.'),
-          this.detailList([
-            ['Mode', modeLabel(f.mode)],
-            ...(f.code ? [['Room code', f.code] as [string, string]] : []),
-            ['Host', f.mode === 'host' ? 'You' : f.mode === 'join' ? 'A friend (remote)' : '—'],
-            ['Players', String(f.players.length)],
-            ['If the host leaves', 'The room ends for everyone'],
-          ]),
           this.detailText(f.mode === 'solo'
-            ? 'Host a room from the main menu to get a code you can share. Friends pick Join Game and enter that code.'
+            ? 'Multiplayer is optional and peer-to-peer: one player hosts, the rest join with a code. There is no server and no bill.'
+            : 'Rooms are peer-to-peer: the host runs the simulation and broadcasts snapshots to everyone. There is no server and no bill — and no host migration.'),
+          this.detailList(f.mode === 'solo'
+            ? [
+                ['Mode', modeLabel(f.mode)],
+                ['Players', String(f.players.length)],
+              ]
+            : [
+                ['Mode', modeLabel(f.mode)],
+                ...(f.code ? [['Room code', f.code] as [string, string]] : []),
+                ['Host', f.mode === 'host' ? 'You' : 'A friend (remote)'],
+                ['Players', String(f.players.length)],
+                ['If the host leaves', 'The room ends for everyone'],
+              ]),
+          this.detailText(f.mode === 'solo'
+            ? 'You are in Sandbox Mode — no host, no code. Multiplayer is optional: Host Game from the main menu when you want friends along.'
             : 'Share the room code so friends can join. Keep this tab open while paused — the room stays connected.'),
         )
       } else {
         append(wrap, this.detailHead('Free Roam'))
         append(wrap,
-          this.detailText('No timers, no fail states. Explore Baghdad — start at Tahrir Square, walk Rusafa’s old lanes, cross the Tigris bridges to Karkh and Kadhimiya, or head out to Karrada, Sadr City and the airport. Bring friends into a hosted room and make your own fun.'),
+          this.detailText(f.mode === 'solo'
+            ? 'No timers, no fail states. Explore Baghdad — start at Tahrir Square, walk Rusafa’s old lanes, cross the Tigris bridges to Karkh and Kadhimiya, or head out to Karrada, Sadr City and the airport. Grab a car and take the ring road.'
+            : 'No timers, no fail states. Explore Baghdad — start at Tahrir Square, walk Rusafa’s old lanes, cross the Tigris bridges to Karkh and Kadhimiya, or head out to Karrada, Sadr City and the airport. Bring friends along and make your own fun.'),
           this.detailList([
             ['Objective', 'Explore Baghdad'],
             ['Session', modeLabel(f.mode)],
@@ -734,8 +745,7 @@ export class PauseMenu {
         append(wrap, this.detailHead('Session'))
         append(wrap, this.detailList([
           ['Mode', modeLabel(f.mode)],
-          ['Players in city', String(f.players.length)],
-          ['Room code', f.code || '—'],
+          ...(f.mode === 'solo' ? [] : [['Players in city', String(f.players.length)], ['Room code', f.code || '—']] as Array<[string, string]>),
           ['Graphics', QUALITY_LABEL[f.quality]],
           ['Network', f.mode === 'solo' ? 'Local' : 'P2P WebRTC (host-authoritative)'],
         ]))
@@ -806,7 +816,7 @@ export class PauseMenu {
             ? 'Leaves this session and returns to the main menu. As host, the room closes for everyone in it.'
             : f.mode === 'join'
               ? 'Leaves the room and returns to the main menu.'
-              : 'Ends this solo session and returns to the main menu.',
+              : 'Ends this Sandbox Mode session and returns to the main menu.',
           info: [['Ends session', modeLabel(f.mode)]],
         },
       }
@@ -818,14 +828,14 @@ export class PauseMenu {
 
     // room
     if (f.mode === 'solo') {
-      append(wrap, this.detailHead(rowId === 'players' ? 'Players' : rowId === 'connection' ? 'Connection' : 'Solo Session'))
+      append(wrap, this.detailHead(rowId === 'players' ? 'Players' : rowId === 'connection' ? 'Connection' : 'Sandbox Mode'))
       if (rowId === 'players') {
         wrap.appendChild(this.playerList(f))
       } else if (rowId === 'connection') {
-        append(wrap, this.detailList([['Network', 'Local (no room)'], ['Mode', 'Solo Patrol']]))
+        append(wrap, this.detailList([['Network', 'Local (single device)'], ['Mode', 'Sandbox Mode']]))
       } else {
         append(wrap,
-          this.detailText('You are exploring Baghdad alone. Host a room from the main menu to get a code you can share with friends.'),
+          this.detailText('Sandbox Mode: the full map, every car and the whole toolkit, offline on this device. Make your own objectives.'),
         )
       }
       return wrap

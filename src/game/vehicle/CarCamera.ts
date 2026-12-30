@@ -5,6 +5,8 @@ import type { BoxCollider } from '../world/types'
 import type { Car } from './Car'
 
 const C = CONFIG.car
+/** Near-plane clearance: a wall hugging the car may pull the boom this close. */
+const CAM_MIN_BOOM = 0.3
 
 /**
  * Chase camera for a driven car. Same drag-to-look contract as the on-foot
@@ -23,6 +25,8 @@ export class CarCamera {
   distance = C.camDistance
   private pos = new THREE.Vector3()
   private look = new THREE.Vector3()
+  /** Eased boom length (m): pulled in instantly by a wall, released smoothly. */
+  private boom = C.camDistance
   /** Absolute look yaw (world) — the last thing the chase view looked along. */
   yaw = 0
   private snapped = false
@@ -40,6 +44,7 @@ export class CarCamera {
     this.yawOffset = 0
     this.pitch = C.camPitch
     this.distance = C.camDistance
+    this.boom = C.camDistance
     this.snapped = false
   }
 
@@ -57,43 +62,42 @@ export class CarCamera {
       // ...and a little pitch recovery too, so the horizon returns.
       this.pitch += (C.camPitch - this.pitch) * (1 - Math.exp(-0.7 * rolling * dt))
     }
+    const hardSnap = this.snapped
+    this.snapped = false
     const targetYaw = car.yaw + this.yawOffset
     let d = targetYaw - this.yaw
     while (d > Math.PI) d -= Math.PI * 2
     while (d < -Math.PI) d += Math.PI * 2
-    this.yaw += d * (this.snapped ? 1 : 1 - Math.exp(-9 * dt))
-    if (this.snapped) { this.yaw = targetYaw; this.snapped = false }
+    this.yaw += d * (hardSnap ? 1 : 1 - Math.exp(-9 * dt))
+    if (hardSnap) this.yaw = targetYaw
 
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch)
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw)
     const eyeX = car.x, eyeY = car.y + C.camEye, eyeZ = car.z
 
-    let boom = this.distance
-    // Pull the boom in when a building gets between the lens and the car.
-    const bx = eyeX - fx * cp * boom
-    const by = eyeY + sp * boom
-    const bz = eyeZ - fz * cp * boom
-    const dx = bx - eyeX, dy = by - eyeY, dz = bz - eyeZ
-    const len = Math.hypot(dx, dy, dz)
-    if (len > 1e-5 && colliders.length) {
-      const nx = dx / len, ny = dy / len, nz = dz / len
+    // Boom ray: from the car's eye straight back to where the lens wants to
+    // be. Shorten on contact; pull in HARD (never inside a wall) and release
+    // smoothly, so brushing a wall corner doesn't make the view judder.
+    const dirX = -fx * cp, dirY = sp, dirZ = -fz * cp
+    let boomGoal = this.distance
+    if (colliders.length) {
       let hit = Infinity
       for (const b of colliders) {
         if (ignore.has(b)) continue
-        const t = rayBoxHit(eyeX, eyeY, eyeZ, nx, ny, nz, len, b)
+        const t = rayBoxHit(eyeX, eyeY, eyeZ, dirX, dirY, dirZ, boomGoal, b)
         if (t < hit) hit = t
       }
-      if (hit < len) boom = Math.max(1.2, hit - 0.25)
+      if (hit < boomGoal) boomGoal = Math.max(CAM_MIN_BOOM, hit - 0.25)
     }
-    const camX = eyeX - fx * cp * boom
-    const camZ = eyeZ - fz * cp * boom
-    const camY = Math.max(0.5, eyeY + sp * boom)
+    if (hardSnap || boomGoal < this.boom) this.boom = boomGoal
+    else this.boom += (boomGoal - this.boom) * (1 - Math.exp(-5.5 * dt))
+
+    const camX = eyeX + dirX * this.boom
+    const camZ = eyeZ + dirZ * this.boom
+    const camY = Math.max(0.5, eyeY + dirY * this.boom)
 
     if (this.pos.lengthSq() === 0) this.snapTo(camX, camY, camZ, eyeX, eyeY, eyeZ)
-    const k = 1 - Math.exp(-14 * dt)
-    this.pos.x += (camX - this.pos.x) * k
-    this.pos.y += (camY - this.pos.y) * k
-    this.pos.z += (camZ - this.pos.z) * k
+    this.pos.set(camX, camY, camZ)
     const kl = 1 - Math.exp(-18 * dt)
     this.look.x += (eyeX - this.look.x) * kl
     this.look.y += (eyeY - this.look.y) * kl
@@ -109,6 +113,8 @@ export class CarCamera {
     this.yawOffset = 0
     this.pitch = C.camPitch
     this.distance = C.camDistance
+    this.boom = C.camDistance
+    this.snapped = true
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch)
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw)
     this.snapTo(

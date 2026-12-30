@@ -117,7 +117,7 @@ export function createGame(
     onPause: () => openPause(),
   })
   if (options.mode === 'solo') {
-    hud.banner('Solo Patrol', 'Baghdad — free roam')
+    hud.banner('Sandbox Mode', 'Baghdad — free roam')
   } else if (isHost) {
     hud.banner('Hosting a Room', [{ text: roomCode, accent: 'amber' }, ' — share this code with friends'])
   } else {
@@ -200,7 +200,6 @@ export function createGame(
   }
   let pauseMenu: PauseMenu | null = null
   const updatePlayersHud = () => {
-    hud.setPlayerCount(1 + peers.size)
     pauseMenu?.refresh()
   }
   updatePlayersHud()
@@ -760,6 +759,7 @@ export function createGame(
       yaw: aboard ? carCam.yaw : local.yaw,
       camYaw: aboard ? carCam.yaw : cam.yaw,
       kmh,
+      driving: cars.isDriving,
       gear: cars.driveInfo.gear,
       rpm: cars.driveInfo.rpm,
       peers: blipBuf,

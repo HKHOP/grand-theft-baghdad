@@ -30,7 +30,9 @@ export interface HudFrame {
   camYaw: number
   /** Horizontal speed in km/h. */
   kmh: number
-  /** Current gear (0 = reverse, 0 also when on foot) and rpm fraction 0….1. */
+  /** True only while the local player is DRIVING a car (not a passenger, not on foot). */
+  driving: boolean
+  /** Current gear (0 = reverse) and rpm fraction 0….1 — driver only. */
   gear?: number
   rpm?: number
   peers: HudPeerBlip[]
@@ -46,24 +48,22 @@ interface SubMsg {
   ms: number
 }
 
-const pad2 = (n: number) => String(n)
 const toParts = (p: MsgPart | MsgPart[]): MsgPart[] => (Array.isArray(p) ? p : [p])
 
 /**
  * In-game HUD in the open-world (GTA V) layout:
- *   top-right live stats + menu · top-centre banner
+ *   top-right menu button · top-centre banner
  *   bottom-left radar + status bars (top-right on touch) · bottom-right location script
- *   bottom-centre subtitles.
+ *   bottom-right speedometer (only while driving) · bottom-centre subtitles.
  * Pure DOM/CSS around a small 2D-canvas radar — no Three.js imports here, and
  * every user-supplied string (names, codes) goes through textContent only.
  */
 export class Hud {
   private root: HTMLDivElement
-  private speedEl: HTMLElement
-  private gearEl: HTMLElement
-  private gearNumEl: HTMLElement
-  private tachEl: HTMLElement
-  private countEl: HTMLElement
+  private speedoEl: HTMLElement
+  private speedoNumEl: HTMLElement
+  private speedoGearEl: HTMLElement
+  private speedoRpmEl: HTMLElement
   private bannerEl: HTMLElement
   private bannerTitleEl: HTMLElement
   private bannerSubEl: HTMLElement
@@ -85,6 +85,7 @@ export class Hud {
   private subHideAt = 0
   private subNextAt = 0
 
+  private speedoOn = false
   private lastKmh = -1
   private lastGear = -1
   private lastRpmStep = -1
@@ -101,12 +102,18 @@ export class Hud {
         <div class="banner-sub" hidden></div>
       </div>
       <div class="tr">
-        <div class="stats" aria-label="Live stats">
-          <div class="stat"><b class="stat-speed">0</b><span>km/h</span></div>
-          <div class="stat stat-gear" hidden><b class="stat-gear-n">1</b><span class="stat-tach"></span></div>
-          <div class="stat"><b class="stat-count">1</b><span>in city</span></div>
-        </div>
         <button class="menu-btn" type="button"><span>Menu</span><kbd>Esc</kbd></button>
+      </div>
+      <div class="speedo" aria-label="Speedometer">
+        <div class="speedo-gear">
+          <b class="speedo-gear-n">1</b>
+          <span class="speedo-gear-l">gear</span>
+        </div>
+        <div class="speedo-main">
+          <b class="speedo-num">0</b>
+          <span class="speedo-unit">km/h</span>
+        </div>
+        <div class="speedo-rpm"><i class="speedo-rpm-fill"></i></div>
       </div>
       <div class="radar">
         <canvas class="radar-map" aria-hidden="true"></canvas>
@@ -120,11 +127,10 @@ export class Hud {
     parent.appendChild(this.root)
 
     const q = <T extends HTMLElement>(sel: string) => this.root.querySelector(sel) as T
-    this.speedEl = q('.stat-speed')
-    this.gearEl = q('.stat-gear')
-    this.gearNumEl = q('.stat-gear-n')
-    this.tachEl = q('.stat-tach')
-    this.countEl = q('.stat-count')
+    this.speedoEl = q('.speedo')
+    this.speedoNumEl = q('.speedo-num')
+    this.speedoGearEl = q('.speedo-gear-n')
+    this.speedoRpmEl = q('.speedo-rpm')
     this.bannerEl = q('.banner')
     this.bannerTitleEl = q('.banner-title')
     this.bannerSubEl = q('.banner-sub')
@@ -137,10 +143,6 @@ export class Hud {
     this.minimap = new Minimap(radarCanvas, opts.map, CONFIG.hud.radarRange)
 
     q<HTMLButtonElement>('.menu-btn').addEventListener('click', () => this.opts.onPause())
-  }
-
-  setPlayerCount(n: number) {
-    this.countEl.textContent = String(n)
   }
 
   /** Hide the HUD while the pause menu is open (no needless repaints). */
@@ -227,32 +229,32 @@ export class Hud {
       this.subHideAt = this.clock + m.ms / 1000
     }
 
-    // Speed readout
-    const kmh = Math.round(f.kmh)
-    if (kmh !== this.lastKmh) {
-      this.lastKmh = kmh
-      this.speedEl.textContent = pad2(kmh)
-    }
-
-    // Gear + a tiny rpm bar, shown only while driving (gear 0 with rpm 0 = on foot).
-    const gear = f.gear ?? 0
-    const rpm = f.rpm ?? 0
-    const driving = rpm > 0.01 || gear > 0
-    if (driving !== (!this.gearEl.hidden)) {
-      this.gearEl.hidden = !driving
+    // Speedometer — only while DRIVING (a passenger or someone on foot has none).
+    const driving = f.driving === true
+    if (driving !== this.speedoOn) {
+      this.speedoOn = driving
+      this.speedoEl.classList.toggle('show', driving)
+      this.lastKmh = -1
       this.lastGear = -1
       this.lastRpmStep = -1
     }
     if (driving) {
-      const label = gear === 0 ? 'R' : String(gear)
+      const kmh = Math.round(f.kmh)
+      if (kmh !== this.lastKmh) {
+        this.lastKmh = kmh
+        this.speedoNumEl.textContent = String(kmh)
+      }
+      const gear = f.gear ?? 1
       if (gear !== this.lastGear) {
         this.lastGear = gear
-        this.gearNumEl.textContent = label
+        this.speedoGearEl.textContent = gear === 0 ? 'R' : String(gear)
       }
-      const step = Math.round(rpm * 10)
+      const rpm = Math.max(0, Math.min(1, f.rpm ?? 0))
+      const step = Math.round(rpm * 40)
       if (step !== this.lastRpmStep) {
         this.lastRpmStep = step
-        this.tachEl.style.setProperty('--rpm', String(Math.max(0, Math.min(1, rpm))))
+        this.speedoRpmEl.style.setProperty('--rpm', String(rpm))
+        this.speedoRpmEl.classList.toggle('redline', rpm > 0.88)
       }
     }
 

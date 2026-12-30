@@ -96,32 +96,57 @@
   color: #fff; text-shadow: var(--outline); text-wrap: balance;
 }
 
-/* ---------- Top-right: live stats + menu ---------- */
+/* ---------- Top-right: menu button ---------- */
 .tr {
   position: absolute; top: calc(12px + env(safe-area-inset-top)); right: calc(16px + env(safe-area-inset-right));
   display: flex; flex-direction: column; align-items: flex-end; gap: 9px;
 }
-.stats { display: flex; align-items: baseline; gap: 18px; text-shadow: var(--outline); }
-.stat { display: flex; align-items: baseline; gap: 4px; white-space: nowrap; }
-.stat b {
-  font-family: var(--font-num); font-weight: 700; font-size: 31px; line-height: 1;
-  letter-spacing: 0.01em; font-variant-numeric: tabular-nums;
+
+/* ---------- Bottom-right: speedometer (driving only) ---------- */
+.speedo {
+  position: absolute; right: calc(24px + env(safe-area-inset-right));
+  bottom: calc(74px + env(safe-area-inset-bottom));
+  display: flex; flex-direction: column; align-items: flex-end; gap: 5px;
+  pointer-events: none; text-shadow: var(--outline);
+  opacity: 0; visibility: hidden; transform: translateY(8px) scale(0.96); transform-origin: bottom right;
+  transition: opacity 0.18s ease, transform 0.22s ease, visibility 0s linear 0.22s;
 }
-.stat span { font-size: 10.5px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; }
-.stat-gear { align-items: center; gap: 7px; }
-.stat-gear[hidden] { display: none; }
-/* Tachometer: a 46 × 5 px bar that fills with engine rpm (amber → red). */
-.stat-tach {
+.speedo.show {
+  opacity: 1; visibility: visible; transform: none;
+  transition: opacity 0.18s ease, transform 0.22s ease;
+}
+.speedo-main { display: flex; align-items: baseline; gap: 6px; }
+.speedo-num {
+  font-family: var(--font-num); font-weight: 700; font-size: 54px; line-height: 0.86;
+  letter-spacing: -0.01em; font-variant-numeric: tabular-nums; color: #fff;
+  filter: drop-shadow(0 2px 9px rgba(0, 0, 0, 0.5));
+}
+.speedo-unit {
+  font-size: 11px; font-weight: 900; letter-spacing: 0.16em; text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.8);
+}
+.speedo-gear { display: flex; align-items: baseline; gap: 5px; }
+.speedo-gear-n {
+  font-family: var(--font-num); font-weight: 700; font-size: 17px; line-height: 1;
+  color: var(--amber); padding: 2px 7px; border-radius: 2px; background: rgba(0, 0, 0, 0.5);
+}
+.speedo-gear-l {
+  font-size: 9.5px; font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.75);
+}
+/* Rev bar: fills with engine rpm (amber → red, whole bar flashes red at the limiter). */
+.speedo-rpm {
   --rpm: 0;
-  display: inline-block; width: 46px; height: 5px; border-radius: 1px;
-  background: rgba(0, 0, 0, 0.45); overflow: hidden; position: relative; text-indent: -9999px;
+  width: 148px; height: 5px; border-radius: 2px; overflow: hidden; position: relative;
+  background: rgba(0, 0, 0, 0.5); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
 }
-.stat-tach::after {
-  content: ''; position: absolute; inset: 0;
-  width: calc(var(--rpm) * 100%);
-  background: linear-gradient(90deg, #ffb14a 0%, #ffb14a 72%, #ff4b3a 100%);
-  transition: width 0.06s linear;
+.speedo-rpm-fill {
+  position: absolute; inset: 0 auto 0 0; width: calc(var(--rpm) * 100%);
+  background: linear-gradient(90deg, #ffb14a 0%, #ffb14a 68%, #ff4b3a 100%);
+  transition: width 0.06s linear, background 0.12s ease;
 }
+.speedo-rpm.redline .speedo-rpm-fill { background: #ff4b3a; }
+@media (prefers-reduced-motion: reduce) { .speedo, .speedo-rpm-fill { transition: none; } }
 .menu-btn {
   pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;
   min-height: 34px; padding: 0 9px 0 12px; border: 0; border-radius: 2px;
@@ -196,9 +221,16 @@
 .hud[data-touch="true"] .tr {
   top: calc(10 * var(--ts) + env(safe-area-inset-top)); right: calc(10 * var(--ts) + env(safe-area-inset-right)); gap: calc(6 * var(--ts));
 }
-.hud[data-touch="true"] .stats { gap: calc(12 * var(--ts)); }
-.hud[data-touch="true"] .stat b { font-size: calc(24 * var(--ts)); }
-.hud[data-touch="true"] .stat span { font-size: calc(9.5 * var(--ts)); letter-spacing: 0.1em; }
+.hud[data-touch="true"] .speedo {
+  right: calc(16 * var(--ts) + env(safe-area-inset-right));
+  bottom: calc(152 * var(--ts) + env(safe-area-inset-bottom));
+  gap: calc(4 * var(--ts));
+}
+.hud[data-touch="true"] .speedo-num { font-size: calc(42 * var(--ts)); }
+.hud[data-touch="true"] .speedo-unit { font-size: calc(9.5 * var(--ts)); }
+.hud[data-touch="true"] .speedo-gear-n { font-size: calc(14 * var(--ts)); padding: calc(2 * var(--ts)) calc(6 * var(--ts)); }
+.hud[data-touch="true"] .speedo-gear-l { font-size: calc(8.5 * var(--ts)); }
+.hud[data-touch="true"] .speedo-rpm { width: calc(118 * var(--ts)); height: calc(4.5 * var(--ts)); }
 .hud[data-touch="true"] .menu-btn { min-height: calc(38 * var(--ts)); padding: 0 calc(14 * var(--ts)); font-size: calc(11 * var(--ts)); }
 .hud[data-touch="true"] .menu-btn kbd { display: none; }
 

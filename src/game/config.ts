@@ -324,6 +324,13 @@ export const CONFIG = {
     eyeHeight: 1.09, // look target above the character's feet (1.6 × bodyScale)
     shoulder: 0.22, // character offset: fraction of half-frame width (0 = centred, 0.22 ≈ 39% from left)
     collisionPad: 0.25, // keep the boom this far off walls/blocks
+    minBoom: 0.15, // hard near-plane clearance when a wall is right behind the head
+    // Collision easing (1/s). Pull-in is instant (the lens must never sit
+    // inside a wall); these only smooth the RELEASE back out and the shoulder
+    // shift, which is what makes a wall clip feel sticky or jumpy.
+    boomRelease: 5.5,
+    shoulderIn: 26,
+    shoulderOut: 9,
   },
   network: {
     snapshotRate: 20, // Hz (host -> everyone)

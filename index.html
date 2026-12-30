@@ -46,12 +46,12 @@
       <div class="playercard">
         <label for="player-name">Player</label>
         <input id="player-name" type="text" maxlength="16" autocomplete="off" placeholder="Your name" />
-        <span class="pc-sub">shown to other players</span>
+        <span class="pc-sub">shown in multiplayer</span>
       </div>
 
       <!-- Main list -->
       <nav class="menu-list" aria-label="Main menu">
-        <button type="button" class="menu-item selected" style="--i:0" id="btn-solo" data-desc="Drop into Baghdad alone — learn the streets, no host needed.">Play Solo</button>
+        <button type="button" class="menu-item selected" style="--i:0" id="btn-solo" data-desc="Sandbox Mode — the main game: the whole city, every car, no setup.">Sandbox Mode</button>
         <button type="button" class="menu-item" style="--i:1" id="btn-host" data-desc="Create a room and share the code — your device is the host.">Host Game</button>
         <button type="button" class="menu-item" style="--i:2" id="btn-join" data-desc="Join a friend’s room with their code. The host must stay in-game.">Join Game</button>
         <div class="join-row" id="join-row" hidden>
@@ -60,7 +60,7 @@
         </div>
         <button type="button" class="menu-item" style="--i:3" id="btn-controls" data-desc="Keyboard & mouse, touch, and gamepad layouts.">How to Play</button>
         <button type="button" class="menu-item" style="--i:4" id="btn-settings" data-desc="Graphics, camera sensitivity, and music.">Settings</button>
-        <p class="menu-desc" id="menu-desc">▶&nbsp; Drop into Baghdad alone — learn the streets, no host needed.</p>
+        <p class="menu-desc" id="menu-desc">▶&nbsp; Sandbox Mode — the main game: the whole city, every car, no setup.</p>
         <p id="menu-status" class="status" role="status"></p>
       </nav>
 
@@ -83,7 +83,7 @@
           <dt>Jump</dt><dd>Space · JUMP button · A on gamepad</dd>
           <dt>Pause menu</dt><dd>Esc · Menu button · Start on gamepad (map, stats, settings, respawn, exit)</dd>
         </dl>
-        <p class="drawer-note">Hosted rooms: your friend taps <b>Host Game</b>, shares the code, and stays in-game. Everyone else picks <b>Join Game</b> and enters it.</p>
+        <p class="drawer-note">Playing with friends is optional: one player taps <b>Host Game</b>, shares the code, and stays in-game. Everyone else picks <b>Join Game</b> and enters it.</p>
       </aside>
 
       <aside class="drawer" id="panel-settings" hidden aria-label="Settings">

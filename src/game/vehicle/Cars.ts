@@ -444,6 +444,8 @@ export class Cars {
   get speedKmh(): number {
     return this.driving && this.entry.driving ? Math.abs(this.driving.speed) * 3.6 : 0
   }
+  /** True only while the local player is the one DRIVING (not a passenger). */
+  get isDriving(): boolean { return !!this.driving && this.entry.driving }
   /** Gear + rpm for the HUD (0,0 on foot). */
   get driveInfo(): { gear: number; rpm: number } {
     if (!this.driving || !this.entry.driving) return { gear: 0, rpm: 0 }

@@ -2,6 +2,8 @@ import * as THREE from 'three'
 import { CONFIG } from '../config'
 import type { BoxCollider } from '../world/types'
 
+const _tmpLook = new THREE.Vector3()
+
 /** Camera-relative wish direction for ANY yaw (local player or a remote
  *  player's input replayed on the host). Input convention: moveZ = -1 forward. */
 export function cameraRelativeWish(moveX: number, moveZ: number, yaw: number, out: THREE.Vector3) {
@@ -59,10 +61,12 @@ export class ThirdPersonCamera {
   distance = CONFIG.camera.distance
   private colliders: readonly BoxCollider[]
   private groundAt: ((x: number, z: number) => number) | null
+  /** Eased boom length (m) — pulled in instantly, released smoothly. */
+  private boom = CONFIG.camera.distance
+  /** Eased lateral shoulder offset (m). */
+  private shoulder = 0
   private pos = new THREE.Vector3()
   private look = new THREE.Vector3()
-  private desiredPos = new THREE.Vector3()
-  private desiredLook = new THREE.Vector3()
 
   constructor(
     colliders: readonly BoxCollider[] = [],
@@ -88,6 +92,8 @@ export class ThirdPersonCamera {
     this.yaw = Math.PI
     this.pitch = CONFIG.camera.pitch
     this.distance = CONFIG.camera.distance
+    this.boom = CONFIG.camera.distance
+    this.shoulder = 0
   }
 
   /** Wish direction (world space) for a camera-relative move input. */
@@ -103,7 +109,7 @@ export class ThirdPersonCamera {
     const fwdZ = Math.cos(this.yaw)
     const rightX = -fwdZ
     const rightZ = fwdX
-    const eyeY = focus.y + cfg.eyeHeight
+    const eyeX = focus.x, eyeY = focus.y + cfg.eyeHeight, eyeZ = focus.z
 
     const persp = camera as THREE.PerspectiveCamera
     const aspect = persp.isPerspectiveCamera ? persp.aspect : 16 / 9
@@ -113,70 +119,78 @@ export class ThirdPersonCamera {
     // back on portrait phones so it doesn't hide under the left joystick.
     const shoulderFrac = cfg.shoulder * THREE.MathUtils.clamp((aspect - 0.35) / 1.15, 0.4, 1)
 
-    // Pull the boom in if a collider blocks the view, and ease the shoulder
-    // shift toward centre if the wall is on the character's shoulder side.
-    // Re-solve because both the shoulder offset and the boom length feed
-    // the half-frame width (keeps the on-screen offset steady while zoomed).
-    let boom = this.distance
-    for (let pass = 0; pass < 3; pass++) {
-      const halfW = boom * cp * tanHalfV * aspect
-      let shoulder = shoulderFrac * halfW
-      const eyeX = focus.x, eyeZ = focus.z
-      if (this.colliders.length && shoulder > 1e-4) {
-        // Clamp the lateral shoulder ray so the look target never enters a wall.
-        let hitS = Infinity
-        for (const b of this.colliders) {
-          const t = rayBoxHit(eyeX, eyeY, eyeZ, rightX, 0, rightZ, shoulder, b)
-          if (t < hitS) hitS = t
-        }
-        if (hitS < shoulder) shoulder = Math.max(0, hitS - cfg.collisionPad)
-      }
-      const lookX = eyeX + rightX * shoulder
-      const lookZ = eyeZ + rightZ * shoulder
-      const camX = lookX - fwdX * cp * boom
-      let camY = eyeY + sp * boom
-      const camZ = lookZ - fwdZ * cp * boom
-      // Keep the lens above the terrain (and above the sea surface). When the
-      // boom bottoms out while looking up, the clamped shortfall turns into
-      // aim elevation instead of being thrown away: the lens stays on the
-      // ground but the view still reaches the requested pitch, so looking up
-      // at the sky works from a standing character.
-      let aimY = eyeY
-      const floor = Math.max(0.4, CONFIG.world.seaLevel + 0.3,
-        this.groundAt ? this.groundAt(camX, camZ) + 0.45 : 0.4)
-      if (camY < floor) {
-        aimY += floor - camY
-        camY = floor
-      }
-      this.desiredLook.set(lookX, aimY, lookZ)
-      this.desiredPos.set(camX, camY, camZ)
-      if (this.colliders.length === 0) break
-
-      // Boom ray: from the look target straight back to the camera.
-      const dx = camX - lookX, dy = camY - aimY, dz = camZ - lookZ
-      const len = Math.hypot(dx, dy, dz)
-      if (len < 1e-6) break
-      const nx = dx / len, ny = dy / len, nz = dz / len
-      let hit = Infinity
+    // --- Shoulder offset -------------------------------------------------
+    // Framed off the REQUESTED boom, not the collision-shortened one: letting
+    // the boom feed the shoulder width (which then feeds the boom ray origin)
+    // made the two re-solve against each other and the view juddered / stuck
+    // whenever a wall clipped the shot. One-way now.
+    const halfW = this.distance * cp * tanHalfV * aspect
+    let shoulderGoal = shoulderFrac * halfW
+    if (this.colliders.length && shoulderGoal > 1e-4) {
+      // Clamp the lateral ray so the look target never enters a wall.
+      let hitS = Infinity
       for (const b of this.colliders) {
-        const t = rayBoxHit(lookX, aimY, lookZ, nx, ny, nz, len, b)
-        if (t < hit) hit = t
+        const t = rayBoxHit(eyeX, eyeY, eyeZ, rightX, 0, rightZ, shoulderGoal, b)
+        if (t < hitS) hitS = t
       }
-      if (hit >= len) break // clear line of sight
-      const next = Math.max(0.05, hit - cfg.collisionPad)
-      if (next >= boom - 1e-4) break
-      boom = next
+      if (hitS < Infinity) shoulderGoal = Math.max(0, hitS - cfg.collisionPad)
+    }
+    if (snap) this.shoulder = shoulderGoal
+    else {
+      const rate = shoulderGoal < this.shoulder ? cfg.shoulderIn : cfg.shoulderOut
+      this.shoulder += (shoulderGoal - this.shoulder) * (1 - Math.exp(-rate * dt))
     }
 
-    const blocked = boom < this.distance - 0.01
-    if (snap) {
-      this.pos.copy(this.desiredPos)
-      this.look.copy(this.desiredLook)
+    const lookX = eyeX + rightX * this.shoulder
+    const lookZ = eyeZ + rightZ * this.shoulder
+
+    // --- Boom length -----------------------------------------------------
+    // Ray from the look point straight back along the boom (unit vector: the
+    // pitch terms already sum to 1). Shorten on contact; never grow past the
+    // requested distance.
+    const dirX = -fwdX * cp, dirY = sp, dirZ = -fwdZ * cp
+    let boomGoal = this.distance
+    if (this.colliders.length) {
+      let hit = Infinity
+      for (const b of this.colliders) {
+        const t = rayBoxHit(lookX, eyeY, lookZ, dirX, dirY, dirZ, boomGoal, b)
+        if (t < hit) hit = t
+      }
+      if (hit < boomGoal) boomGoal = Math.max(cfg.minBoom, hit - cfg.collisionPad)
+    }
+    if (snap || boomGoal < this.boom) {
+      // Adopt a pull-in immediately — the lens is never inside geometry.
+      this.boom = boomGoal
     } else {
-      // Ease outward normally; when a wall forces the boom in, adopt the
-      // pulled-in pose immediately so the camera never sits inside geometry.
-      this.pos.lerp(this.desiredPos, blocked ? 1 : 1 - Math.exp(-12 * dt))
-      this.look.lerp(this.desiredLook, 1 - Math.exp(-18 * dt))
+      // Release smoothly so leaving cover doesn't pop the view back out.
+      this.boom += (boomGoal - this.boom) * (1 - Math.exp(-cfg.boomRelease * dt))
+    }
+
+    // --- Final pose ------------------------------------------------------
+    const camX = lookX + dirX * this.boom
+    let camY = eyeY + dirY * this.boom
+    const camZ = lookZ + dirZ * this.boom
+    // Keep the lens above the terrain (and above the sea surface). When the
+    // boom bottoms out while looking up, the clamped shortfall turns into
+    // aim elevation instead of being thrown away: the lens stays on the
+    // ground but the view still reaches the requested pitch, so looking up
+    // at the sky works from a standing character.
+    let aimY = eyeY
+    const floor = Math.max(0.4, CONFIG.world.seaLevel + 0.3,
+      this.groundAt ? this.groundAt(camX, camZ) + 0.45 : 0.4)
+    if (camY < floor) {
+      aimY += floor - camY
+      camY = floor
+    }
+
+    if (snap) {
+      this.pos.set(camX, camY, camZ)
+      this.look.set(lookX, aimY, lookZ)
+    } else {
+      // The boom is already eased, so the lens follows the character rigidly
+      // (no extra positional lag); only the look target is smoothed.
+      this.pos.set(camX, camY, camZ)
+      this.look.lerp(_tmpLook.set(lookX, aimY, lookZ), 1 - Math.exp(-18 * dt))
     }
     camera.position.copy(this.pos)
     camera.lookAt(this.look)
