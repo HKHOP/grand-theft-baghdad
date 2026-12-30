@@ -400,6 +400,32 @@ export class Car {
     for (let i = 0; i < 4 && i < ws.length; i++) ws[i].spinAngle += ws[i].spin * dt
     this.p.wheelSpin = ws[2]?.spinAngle ?? 0
   }
+  /**
+   * Char the body: an exploded car burns down to soot so you can tell from
+   * across the street that it went up. Materials are shared with the other
+   * clones of the model, so they are cloned once, here, before darkening.
+   */
+  private scorched = false
+  scorch() {
+    if (this.scorched) return
+    this.scorched = true
+    const k = CONFIG.car.scorch
+    this.rig.root.traverse((o) => {
+      const mesh = o as THREE.Mesh
+      if (!mesh.isMesh) return
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+      const dark = mats.map((m) => {
+        const c = (m as THREE.MeshStandardMaterial).clone()
+        if (c.color) c.color.multiplyScalar(k)
+        if (c.emissive) c.emissive.setRGB(0, 0, 0)
+        c.roughness = 1
+        c.metalness = 0.15
+        return c
+      })
+      mesh.material = Array.isArray(mesh.material) ? dark : dark[0]
+    })
+  }
+
   /** Client: refresh wheel contact patches for skid marks / tyre audio. */
   updateNetContacts(ground: GroundFn, surface: SurfaceFn) {
     this.p.updateNetContacts(ground, surface)

@@ -24,6 +24,12 @@ export interface CarsOptions {
   onExplode?: (x: number, y: number, z: number) => void
   /** A car just caught fire (small pop before the blaze). */
   onFire?: (x: number, y: number, z: number) => void
+  /**
+   * A driver was thrown out through the windscreen: who, the launch velocity
+   * (m/s) and where the glass broke. The session hands the rig back to the
+   * world and ragdolls it.
+   */
+  onEject?: (playerId: string, vx: number, vy: number, vz: number, x: number, y: number, z: number) => void
 }
 
 /** The driving input a step needs (a subset of InputState). */
@@ -135,6 +141,38 @@ export class Cars {
     return this.fx
   }
 
+  /** A burst of glass (windscreen) at a world point. */
+  shatterAt(x: number, y: number, z: number, count = 30) {
+    this.ensureFx().shatter(x, y, z, count)
+  }
+
+  /**
+   * Above CONFIG.car.eject.minKmh there is a high chance the driver goes
+   * through the windscreen: the seat empties, the glass bursts and the driver
+   * is launched forward faster than the car was going.
+   */
+  private tryEject(ci: number, car: Car, impact: number) {
+    const E = CONFIG.car.eject
+    if (impact * 3.6 < E.minKmh) return
+    const def = car.rig.def
+    const seat = driverSeatIndex(def)
+    const id = this.occupant(ci, seat)
+    if (!id) return
+    if (Math.random() > E.chance) return
+    this.occ[ci][seat] = ''
+    const fwdX = Math.sin(car.yaw), fwdZ = Math.cos(car.yaw)
+    const out = E.push + impact * E.pushPerSpeed
+    const vx = car.p.vx * 0.5 + fwdX * out
+    const vz = car.p.vz * 0.5 + fwdZ * out
+    // The local player's choreography/seat state has to let go too.
+    if (this.driving === car) {
+      this.entry.cancel()
+      this.driving = null
+    }
+    this.ensureFx().shatter(car.x + fwdX * 0.8, car.y + 0.85, car.z + fwdZ * 0.8, E.shards)
+    this.env.onEject?.(id, vx, E.up, vz, car.x, car.y, car.z)
+  }
+
   /**
    * Blow a car up: the fireball, the push on the neighbours, and the report
    * to the session (which kills everyone inside the blast radius).
@@ -143,6 +181,7 @@ export class Cars {
     const E = CONFIG.car.explosion
     const fx = this.ensureFx()
     car.p.vx *= 0.2; car.p.vz *= 0.2
+    car.scorch() // soot the body so a wreck reads as a wreck
     fx.explode(car.x, car.y, car.z, 1)
     this.exploded = car
     this.env.onExplode?.(car.x, car.y, car.z)
@@ -530,10 +569,12 @@ export class Cars {
     this.resolveCarCar(dt)
 
     // --- crashes hurt the driver (walls above, cars in resolveCarPair) -----
-    if (env.onCrash) {
-      for (let ci = 0; ci < this.list.length; ci++) {
-        const car = this.list[ci]
-        if (!car.crash) continue
+    for (let ci = 0; ci < this.list.length; ci++) {
+      const car = this.list[ci]
+      if (!car.crash) continue
+      // A fast enough hit can throw the driver out through the windscreen.
+      this.tryEject(ci, car, car.crash.impact)
+      if (env.onCrash) {
         const id = this.occupant(ci, driverSeatIndex(car.rig.def))
         if (id) env.onCrash(id, car.crash.impact)
       }

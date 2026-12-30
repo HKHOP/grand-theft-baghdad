@@ -253,5 +253,91 @@ console.log('\n5. a blown-up car cannot be driven')
     `rolled ${fmt(rolled, 2)} m in 2 s (power ${car.health.power})`)
 }
 
+console.log('\n6. a fast crash throws the driver through the windscreen')
+{
+  const makeRigged = (wallZ) => {
+    const wall = { minX: -30, maxX: 30, minZ: wallZ, maxZ: wallZ + 6, height: 3, base: 0 }
+    const ejected = []
+    const cars = new Cars({
+      scene: new THREE.Scene(), colliders: [wall], ground: flat, surface: asphalt,
+      onEject: (id, vx, vy, vz, x, y, z) => ejected.push({ id, vx, vy, vz, x, y, z }),
+    })
+    const car = new Car(mockRig('sports'))
+    car.placeAt(0, 0, 0, flat)
+    cars.list.push(car)
+    const char = new Character('Driver', 0x2e7d6b, [], flat, null)
+    const spot = seatStandSpot(car.rig.def, 0)
+    char.spawn(spot.x, spot.z, 0)
+    cars.tryInteract(char, 'host')
+    for (let i = 0; i < 60 * 8 && !cars.entry.driving; i++) {
+      cars.step(DT, char, { moveX: 0, moveZ: 0, handbrake: false, run: false }, 'host')
+    }
+    return { cars, car, char, ejected }
+  }
+  // Deterministic rolls: always eject, then never eject.
+  const realRandom = Math.random
+  try {
+    Math.random = () => 0
+    const fast = makeRigged(20)
+    fast.car.engineOn = true
+    fast.car.placeAt(0, 0, 0, flat)
+    fast.car.speed = 21 // ~76 km/h
+    for (let i = 0; i < 60 * 3 && !fast.ejected.length; i++) {
+      fast.cars.step(DT, fast.char, { moveX: 0, moveZ: -1, handbrake: false, run: false }, 'host')
+    }
+    check('a 76 km/h crash ejects the driver', fast.ejected.length === 1, `${fast.ejected.length} ejected`)
+    const e = fast.ejected[0]
+    check('the driver is thrown forward faster than the car was going',
+      e && Math.hypot(e.vx, e.vz) > 12 && e.vy > 2,
+      e ? `${fmt(Math.hypot(e.vx, e.vz), 1)} m/s forward, ${fmt(e.vy, 1)} up` : 'none')
+    check('the seat is freed and the player is no longer driving',
+      fast.cars.driving === null && fast.cars.occ[0][0] === '',
+      `driving=${fast.cars.driving}, seat=[${fast.cars.occ[0]}]`)
+
+    Math.random = () => 0.999 // a lucky roll
+    const lucky = makeRigged(20)
+    lucky.car.engineOn = true
+    lucky.car.placeAt(0, 0, 0, flat)
+    lucky.car.speed = 21
+    for (let i = 0; i < 60 * 3 && !lucky.ejected.length; i++) {
+      lucky.cars.step(DT, lucky.char, { moveX: 0, moveZ: -1, handbrake: false, run: false }, 'host')
+    }
+    check('a good roll keeps the driver inside', lucky.ejected.length === 0, 'chance is high, not certain')
+
+    Math.random = () => 0
+    const slow = makeRigged(20)
+    slow.car.engineOn = true
+    slow.car.placeAt(0, 0, 0, flat)
+    slow.car.speed = 9 // ~32 km/h
+    for (let i = 0; i < 60 * 4 && !slow.ejected.length; i++) {
+      slow.cars.step(DT, slow.char, { moveX: 0, moveZ: -1, handbrake: false, run: false }, 'host')
+    }
+    check('under 60 km/h nobody is thrown out', slow.ejected.length === 0, `${slow.ejected.length} ejected`)
+  } finally {
+    Math.random = realRandom
+  }
+}
+
+console.log('\n7. an exploded car turns to soot')
+{
+  const rig = mockRig('sports')
+  const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.8, 0.1, 0.1) })
+  rig.tilt.traverse((o) => { if (o.isMesh) o.material = mat })
+  const car = new Car(rig)
+  car.placeAt(0, 0, 0, flat)
+  const before = mat.color.r
+  car.scorch()
+  let r = 0, cloned = false
+  rig.tilt.traverse((o) => {
+    if (!o.isMesh) return
+    if (o.material !== mat) cloned = true
+    r = o.material.color.r
+  })
+  const k = CONFIG.car.scorch
+  check('the body material is a per-car copy after scorching', cloned)
+  check('the body turns dark (soot)', r < before * 0.3 && r > 0, `r ${before.toFixed(2)} → ${r.toFixed(2)} (×${k})`)
+  check('the shared original material is untouched', Math.abs(mat.color.r - before) < 1e-9)
+}
+
 console.log(failures === 0 ? '\nALL CRASH CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`)
 process.exit(failures === 0 ? 0 : 1)

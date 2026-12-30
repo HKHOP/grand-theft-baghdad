@@ -206,6 +206,24 @@ export class CarFx {
     return { x: 0, y: 0, z: 0, smoke: 0, fire: 0, acc: Math.random(), fAcc: Math.random() }
   }
 
+  /** Windscreen burst: a puff of glass shards flying forward and falling. */
+  shatter(x: number, y: number, z: number, count = 30) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2
+      const el = -0.2 + Math.random() * 1.4
+      const sp = 2 + Math.random() * 9
+      this.fire.spawn({
+        x: x + (Math.random() - 0.5) * 0.7, y: y + (Math.random() - 0.5) * 0.4, z: z + (Math.random() - 0.5) * 0.7,
+        vx: Math.cos(a) * sp, vy: el * sp, vz: Math.sin(a) * sp,
+        life: 0, max: 0.45 + Math.random() * 0.6,
+        s0: 0.16 + Math.random() * 0.1, s1: 0.04,
+        r0: 0.82, g0: 0.93, b0: 1, a0: 0.95,
+        r1: 0.7, g1: 0.82, b1: 0.92, a1: 0,
+        drag: 0.5, rise: -11, // glass falls
+      })
+    }
+  }
+
   /** The whole fireball. `power` scales the blast (1 = a normal car). */
   explode(x: number, y: number, z: number, power = 1) {
     const E = CONFIG.car.explosion

@@ -517,6 +517,19 @@ export const CONFIG = {
       misfirePower: 0.8,
       failedPower: 0.55,
     },
+    // --- crash ejection (Cars) ---------------------------------------------
+    // Above `minKmh` there is `chance` of being thrown out through the
+    // windscreen: the glass goes and the driver flies out fast.
+    eject: {
+      minKmh: 60,
+      chance: 0.65, // a high chance — a fair share of 60+ km/h hits eject
+      push: 5, // m/s thrown forward on top of the car's own velocity
+      pushPerSpeed: 0.55, // extra m/s per m/s of impact speed
+      up: 4.2, // m/s upward
+      shards: 34, // glass pieces in the burst
+    },
+    // Soothing a blown-up car: the paint burns off to soot.
+    scorch: 0.16, // multiplier on the body colour (1 = untouched)
     // --- explosion (CarFx + Cars) -----------------------------------------
     explosion: {
       radius: 11, // m: everyone inside this dies (GTA: no half measures)

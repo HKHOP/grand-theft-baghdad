@@ -184,6 +184,24 @@ export function createGame(
       const victim = id === 'host' ? local : peers.get(id)?.char
       victim?.health.damageCrash(impact)
     },
+    // A driver went through the windscreen: hand the rig back to the world
+    // at its seat's world transform and throw it (the glass sound is played
+    // by CarAudio on the same impact).
+    onEject: (id, vx, vy, vz, cx, cy, cz) => {
+      const c = id === 'host' ? local : peers.get(id)?.char
+      if (!c) return
+      c.group.getWorldPosition(_blastPos)
+      if (c.group.parent !== scene) scene.add(c.group)
+      c.group.position.set(_blastPos.x, _blastPos.y, _blastPos.z)
+      c.clearSeatPose()
+      c.scripted = false
+      c.velocity.set(vx, vy, vz)
+      c.goRagdoll(vx, vz, vy)
+      // Small puff of glass at the windscreen.
+      cars.shatterAt(cx + vx * 0.02, cy + 0.85, cz + vz * 0.02, CONFIG.car.eject.shards)
+      const d = Math.hypot(local.position.x - cx, local.position.z - cz)
+      cam.addShake(0.5 * Math.max(0, 1 - d / 45))
+    },
     // A car caught fire: the small pop that comes before the blaze.
     onFire: (x, y, z) => {
       const clip = SMALL_EXPLOSIONS[0]
