@@ -4,6 +4,7 @@ import { buildCharacter, type CharacterRig } from './buildCharacter'
 import { buildBodySegments, findWorstPenetration, type BodySegment } from './bodyCollision'
 import { applySeatPose, makeSeatRig, type SeatPoseParams, type SeatRig } from './seatPose'
 import { Ragdoll } from './ragdoll'
+import { Health } from './health'
 import { applyGetUpPose, sampleGetUp } from './getUpPose'
 import {
   colliderClosestXZ, colliderContainsXZ, colliderToLocal,
@@ -146,6 +147,9 @@ export class Character {
   /** Seconds left of being thrown by a car / explosion (steering is off). */
   private knockT = 0
 
+  // --- health (falls + car hits; death is handled by the session) ---------
+  readonly health = new Health()
+
   // --- ragdoll (R to test, car hits trigger it) ---------------------------
   private rag: Ragdoll | null = null
   /** R-key ragdoll: stays down until R is pressed again (no auto get-up). */
@@ -154,6 +158,8 @@ export class Character {
   private airPeakY = 0
   /** Short lock-out after standing up so a fall ragdoll cannot re-trigger. */
   private ragCooldown = 0
+  /** Did this ragdoll touch down, or is it ending mid-air (fall timeout)? */
+  private ragLanded = false
   /** Local joint rotations frozen when the ragdoll lets go, for the get-up blend. */
   private ragPose = new Map<string, THREE.Quaternion>()
   /** Get-up animation clock (−1 = not getting up). */
@@ -251,8 +257,11 @@ export class Character {
    * External shove (a car hitting you): throws the body along (vx, vz) and
    * staggers it. Steering is disabled for a beat while the knock plays out.
    */
-  knock(vx: number, vz: number, strength: number) {
+  knock(vx: number, vz: number, strength: number, impactSpeed = Math.hypot(vx, vz)) {
     if (this.flying || this.swimming || this.scripted) return
+    // Health first: a rear-ended pedestrian takes damage from the CAR's
+    // speed (the knock itself is a scaled impulse, not the impact).
+    this.health.damageCar(impactSpeed)
     // Already tumbling: a car hitting it again just shoves the particles on
     // (restarting the ragdoll every frame would pin it in place).
     if (this.rag) {
@@ -307,6 +316,7 @@ export class Character {
     this.mantle = null; this.mantleBlend = 0
     this.pendingJumpT = 0; this.jumpBufferT = 0; this.coyoteT = 0; this.crouchAmt = 0
     this.group.rotation.set(0, yaw, 0)
+    this.health.reset()
     this.rag?.stop()
     this.rag = null
     this.ragManual = false
@@ -352,14 +362,29 @@ export class Character {
     this.getUpT = -1
     this.ragPose.clear()
     this.velocity.set(vx, vy, vz)
+    this.ragLanded = false
     this.rag.start(this.rig, this.velocity)
     this.speed = Math.hypot(vx, vz)
+  }
+
+  /** Impact speed an equivalent drop `drop` metres would produce (m/s). */
+  private ragDropSpeed(drop: number): number {
+    return Math.sqrt(Math.max(0, -2 * CONFIG.ragdoll.gravity * drop))
   }
 
   /** Step the ragdoll; hands back to the walk controller when it is done. */
   private stepRagdoll(dt: number) {
     const r = this.rag!
     r.step(dt, this.ground, this.colliders)
+    // A ragdoll landing carries the fall damage (the walk controller never
+    // sees these landings — the fall ragdoll took over long before). The
+    // ragdoll's own damping caps its free fall at ~11 m/s, so its velocity
+    // says nothing about the height: charge the DROP, converted to the
+    // energy-equivalent impact speed under the ragdoll's gravity.
+    if (r.landImpact > 0 && !this.ragLanded) {
+      this.ragLanded = true
+      this.health.damageFall(this.ragDropSpeed(this.airPeakY - r.pos[0].y))
+    }
     r.writeToRig(this.rig, dt)
     this.speed = r.speed
     this.velocity.set(0, 0, 0)
@@ -383,6 +408,9 @@ export class Character {
     // terrain sampler would drop the character through a roof onto the
     // street inside the building (buildings are colliders, not terrain).
     const gy = this.supportHeightAt(p.x, p.z, p.y)
+    // Ended without touching down (the ragdoll's max-time bail-out): the
+    // whole drop still has to be paid for.
+    if (!this.ragLanded) this.health.damageFall(this.ragDropSpeed(this.airPeakY - gy))
     // Where the body was pointing: the pelvis' lateral axis projected flat.
     const xAxis = new THREE.Vector3(1, 0, 0).applyQuaternion(this.group.quaternion)
     xAxis.y = 0
@@ -524,6 +552,7 @@ export class Character {
    *  `jump` is the edge-triggered jump press; `jumpHeld` enables ledge-grabbing. */
   step(dt: number, wishDir: THREE.Vector3, run: boolean, jump: boolean, jumpHeld = false, descend = false) {
     this.running = run
+    this.health.tick(dt)
     // Client mirroring a host-streamed ragdoll: the host owns the body.
     if (this.netRagdoll) return
     // Ragdoll owns the body: simulate the skeleton, no walk controller.
@@ -778,6 +807,8 @@ export class Character {
             // grounded stays false; the mantle path drives pos from next frame
           } else {
             if (this.velocity.y < -3) this.triggerLand(clamp(-this.velocity.y / 13, 0.25, 1))
+            // Landing hard enough to hurt (a short drop stays on its feet).
+            if (this.velocity.y < 0) this.health.damageFall(-this.velocity.y)
             pos.y = support
             // Buffered jump pressed just before touchdown: crouch into it
             if (this.jumpBufferT > 0) { this.pendingJumpT = 0.08; this.jumpBufferT = 0 }

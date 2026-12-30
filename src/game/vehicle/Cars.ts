@@ -546,8 +546,10 @@ export class Cars {
       const side = lx >= 0 ? 1 : -1
       const outX = c * side, outZ = -s * side
       const push = Math.max(1.5, sp * 0.85)
+      // `sp` is the CAR's speed — that, not the scaled knock impulse, is what
+      // the victim's health is charged for.
       char.knock(outX * push + car.p.vx * 0.55, outZ * push + car.p.vz * 0.55,
-        Math.min(1, sp / 14))
+        Math.min(1, sp / 14), sp)
       break
     }
   }

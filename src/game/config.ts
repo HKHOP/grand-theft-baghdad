@@ -366,6 +366,20 @@ export const CONFIG = {
     lightStep: 300, // metres toward the sun for the shadow tap
     hazeStrength: 0.5, // how much dust the horizon band carries
   },
+  // Health: two impact-speed ramps (see character/health.ts). Both run from 0
+  // damage at their `safe` speed to the full bar at their `lethal` speed.
+  health: {
+    max: 100,
+    // Fall: the walk controller falls at 30 m/s² (gravity × fall multiplier)
+    // and the ragdoll at 18 m/s², so speed = √(2·g·h) — 10.5 m/s ≈ a 3 m drop
+    // (where the brace ragdoll already starts), 32 m/s ≈ a 28 m drop.
+    fallSafeSpeed: 10.5,
+    fallLethalSpeed: 32,
+    // Car: 4 m/s (14 km/h) is a shove, 22 m/s (80 km/h) is fatal.
+    carSafeSpeed: 4,
+    carLethalSpeed: 22,
+    invulnTime: 0.8, // s of immunity after a hit (no double-dipping)
+  },
   player: {
     // Body scale vs the 1.86 m reference rig. Game roads run ~0.65× the
     // width of their real Baghdad counterparts (residential 7 m vs ~11 m,

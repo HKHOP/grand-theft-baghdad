@@ -659,6 +659,14 @@ export function createGame(
       cars.step(dt, local, driveKeys)
     }
 
+    // Health: a fatal fall or car hit respawns you on the spot (no death
+    // screen, no timer — for now, as asked).
+    if (local.health.dead) {
+      const cause = local.health.lastHit.cause
+      respawn()
+      hud.banner('Wasted', cause === 'car' ? 'a car did that' : 'the fall did that')
+    }
+
     sessionTime += dt
     const rideCar = cars.driving ?? (isClient && selfCar !== null ? cars.list[selfCar] : null)
     kmh = rideCar ? Math.abs(rideCar.speed) * 3.6 : Math.hypot(local.velocity.x, local.velocity.z) * 3.6
@@ -703,6 +711,9 @@ export function createGame(
         }
         p.char.step(dt, wish, p.input.run, p.input.jump, p.input.jumpHeld, p.input.descend === true)
         p.input.jump = false // edge-triggered: consume once
+        // Host-owned death: respawn the remote avatar too, so its authoritative
+        // copy matches the respawn the client does for itself.
+        if (p.char.health.dead) p.char.spawn(map.spawn.x, map.spawn.z, map.spawn.yaw)
       }
       // A moving car shoves remote players out of its way too.
       for (const p of peers.values()) if (!p.seated) cars.knockCharacter(p.char)
@@ -891,6 +902,7 @@ export function createGame(
       driving: cars.isDriving || (isClient && selfCar !== null),
       gear: car?.gear ?? cars.driveInfo.gear,
       rpm: car?.rpm ?? cars.driveInfo.rpm,
+      hp: local.health.fraction,
       peers: blipBuf,
     })
 

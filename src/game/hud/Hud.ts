@@ -35,6 +35,8 @@ export interface HudFrame {
   /** Current gear (0 = reverse) and rpm fraction 0….1 — driver only. */
   gear?: number
   rpm?: number
+  /** Health fraction 0….1 (1 = untouched, 0 = dead). */
+  hp?: number
   peers: HudPeerBlip[]
 }
 
@@ -86,6 +88,8 @@ export class Hud {
   private subNextAt = 0
 
   private speedoOn = false
+  private hpBarEl: HTMLElement
+  private lastHp = -1
   private lastKmh = -1
   private lastGear = -1
   private lastRpmStep = -1
@@ -136,6 +140,7 @@ export class Hud {
     this.bannerSubEl = q('.banner-sub')
     this.subEl = q('.subtitle')
     this.locationEl = q('.location')
+    this.hpBarEl = q('.bar-hp')
     this.promptEl = q('.veh-prompt')
     this.promptKeyEl = q('.veh-key')
     this.promptTextEl = q('.veh-text')
@@ -196,6 +201,18 @@ export class Hud {
   update(dt: number, f: HudFrame) {
     const d = Math.min(Math.max(dt, 0), 0.1)
     this.clock += d
+
+    // Health bar: same track as the decorative bars in the radar corner, but
+    // its width is the real fraction and it runs green → red as it drains.
+    if (f.hp !== undefined) {
+      const hp = Math.round(Math.max(0, Math.min(1, f.hp)) * 200) / 200
+      if (hp !== this.lastHp) {
+        this.lastHp = hp
+        this.hpBarEl.style.width = `${(hp * 42).toFixed(2)}%`
+        const hue = 4 + hp * 116 // red → green
+        this.hpBarEl.style.background = `hsl(${hue.toFixed(0)} 62% 52% / 0.94)`
+      }
+    }
 
     // Banners
     if (this.bannerCur) {

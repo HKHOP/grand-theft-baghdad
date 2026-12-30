@@ -85,6 +85,14 @@ export class Ragdoll {
   elapsed = 0
   /** True once it has been down long enough to stand back up. */
   ready = false
+  /**
+   * Downward speed (m/s) of the ground contact that happened in the last
+   * step(), or 0. Feeds fall damage: the walk controller only sees its own
+   * landings, and every fall long enough to hurt ends up in a ragdoll.
+   */
+  landImpact = 0
+  /** Was the whole body off the ground before this substep? */
+  private airborne = true
   /** Average speed of the body (m/s) — for tests and effects. */
   speed = 0
   private near: BoxCollider[] = []
@@ -93,6 +101,8 @@ export class Ragdoll {
   private stillChk = 0
   /** Ground/box contact flags per particle for this substep (for friction). */
   private touching: boolean[] = []
+  /** Downward pelvis speed at the start of the current substep. */
+  private fallSpeed = 0
   private hint: THREE.Vector3[] = []
 
   /** Last written world orientation per bone, for the render rate limiter. */
@@ -113,6 +123,8 @@ export class Ragdoll {
 
   /** Capture the character's current pose as the ragdoll's starting shape. */
   start(rig: CharacterRig, vel: THREE.Vector3) {
+    this.airborne = true
+    this.landImpact = 0
     rig.group.updateMatrixWorld(true)
     const wp = (o: THREE.Object3D, out: THREE.Vector3) => o.getWorldPosition(out)
     // --- particles from the live rig --------------------------------------
@@ -224,6 +236,7 @@ export class Ragdoll {
     if (!this.active) return
     const C = CONFIG.ragdoll
     this.elapsed += dt
+    this.landImpact = 0
 
     // Nearby world boxes (refresh a few times a second — the list is huge).
     this.nearT -= dt
@@ -295,11 +308,22 @@ export class Ragdoll {
     const tone = C.tone * this.toneAwake
     const toneDamp = C.toneDamp
 
+    // The muscle tone holds the LIMBS in a braced shape, so its damping is
+    // taken RELATIVE to the torso. Damping the limbs' absolute velocity acted
+    // like a parachute: the bone constraints then dragged the whole body down
+    // to an ~11 m/s terminal speed, so a fall from any height landed softly
+    // (and took forever). Relative damping keeps the braced limbs and lets
+    // the body keep falling at gravity's pace.
+    const torsoV = V[RB.pelvis]
+    const toneKeep = 1 - toneDamp * h
     const limbTone = (i: number, tx: number, ty: number, tz: number) => {
-      V[i].x += (tx - P[i].x) * tone * h
-      V[i].y += (ty - P[i].y) * tone * h
-      V[i].z += (tz - P[i].z) * tone * h
-      V[i].multiplyScalar(1 - toneDamp * h)
+      const v = V[i]
+      v.x += (tx - P[i].x) * tone * h
+      v.y += (ty - P[i].y) * tone * h
+      v.z += (tz - P[i].z) * tone * h
+      v.x = torsoV.x + (v.x - torsoV.x) * toneKeep
+      v.y = torsoV.y + (v.y - torsoV.y) * toneKeep
+      v.z = torsoV.z + (v.z - torsoV.z) * toneKeep
     }
 
     // Arms: elbows tucked, hands slightly forward of the chest.
@@ -417,6 +441,10 @@ export class Ragdoll {
       }
     }
 
+    // How fast the body was falling when it hit: the pelvis carries the body's
+    // downward momentum, so its pre-collision velocity is the impact speed.
+    this.fallSpeed = -V[RB.pelvis].y
+
     // --- collisions ---------------------------------------------------------
     for (let i = 0; i < N; i++) {
       const p = P[i], r = this.rad[i]
@@ -473,6 +501,14 @@ export class Ragdoll {
         }
       }
     }
+
+    // --- landing impact -----------------------------------------------------
+    // Any particle touching is a contact; the ONE that ends an airborne
+    // stretch is the landing, and its impact speed is the fall damage input.
+    let grounded = false
+    for (let i = 0; i < N; i++) if (this.touching[i]) { grounded = true; break }
+    if (grounded && this.airborne) this.landImpact = Math.max(this.landImpact, this.fallSpeed)
+    this.airborne = !grounded
 
     // --- velocities from the solved positions (XPBD) ------------------------
     // Constraint + contact corrections now feed back into the velocity, so
