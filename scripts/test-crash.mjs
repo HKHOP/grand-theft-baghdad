@@ -288,9 +288,13 @@ console.log('\n6. a fast crash throws the driver through the windscreen')
     }
     check('a 76 km/h crash ejects the driver', fast.ejected.length === 1, `${fast.ejected.length} ejected`)
     const e = fast.ejected[0]
-    check('the driver is thrown forward faster than the car was going',
-      e && Math.hypot(e.vx, e.vz) > 12 && e.vy > 2,
-      e ? `${fmt(Math.hypot(e.vx, e.vz), 1)} m/s forward, ${fmt(e.vy, 1)} up` : 'none')
+    const launch = e ? Math.hypot(e.vx, e.vz) : 0
+    check('the driver is thrown out hard enough to fly',
+      e && launch > 6 && e.vy > 2,
+      e ? `${fmt(launch, 1)} m/s forward, ${fmt(e.vy, 1)} up` : 'none')
+    // It has to read as a violent throw, not a moon launch (measured 14.9 m/s
+    // at this speed before the ejection push was cut back).
+    check('the launch stays in a sane band', launch <= 12, `${fmt(launch, 1)} m/s (was 14.9 m/s)`)
     check('the seat is freed and the player is no longer driving',
       fast.cars.driving === null && fast.cars.occ[0][0] === '',
       `driving=${fast.cars.driving}, seat=[${fast.cars.occ[0]}]`)

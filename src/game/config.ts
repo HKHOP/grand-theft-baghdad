@@ -523,9 +523,12 @@ export const CONFIG = {
     eject: {
       minKmh: 60,
       chance: 0.65, // a high chance — a fair share of 60+ km/h hits eject
-      push: 5, // m/s thrown forward on top of the car's own velocity
-      pushPerSpeed: 0.55, // extra m/s per m/s of impact speed
-      up: 4.2, // m/s upward
+      // Kept modest on purpose: the impact velocity is already halved into the
+      // launch, so a big push here sent the driver off like a rocket (14.9 m/s
+      // at a 76 km/h crash before; 8.8 m/s now).
+      push: 3.0, // m/s thrown forward on top of the car's own velocity
+      pushPerSpeed: 0.35, // extra m/s per m/s of impact speed
+      up: 3.4, // m/s upward
       shards: 34, // glass pieces in the burst
     },
     // Soothing a blown-up car: the paint burns off to soot.
