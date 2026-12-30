@@ -6,6 +6,7 @@ import { riverInfoAt } from './tigris'
 import { LANDMARKS } from './landmarks'
 import { BUILDING_PALETTES, colorVariation } from './palettes'
 import { districtHasLocalGrid, mainRoadClearance, streetWidth } from './roads'
+import { footprintBoxes } from './footprintColliders'
 import { MeshBuilder, plainMat } from './geometry'
 import { applyHeightFog } from './heightFog'
 import { hash4 } from './random'
@@ -129,12 +130,18 @@ function emitBuilding(
     }
   }
   if (sink.colliders) {
-    const hw = (size.w / 2) * Math.abs(cos) + (size.d / 2) * Math.abs(sin)
-    const hd = (size.w / 2) * Math.abs(sin) + (size.d / 2) * Math.abs(cos)
-    sink.colliders.push({
-      minX: x - hw, maxX: x + hw, minZ: z - hd, maxZ: z + hd,
-      height: top, base: ground - 1.5, kind: 'building', color,
-    })
+    // Staircase colliders hugging the rotated footprint (see
+    // footprintColliders.ts) instead of one offset AABB around it.
+    const corners: Array<[number, number]> = []
+    for (const [lx, lz] of [[-size.w / 2, -size.d / 2], [size.w / 2, -size.d / 2], [size.w / 2, size.d / 2], [-size.w / 2, size.d / 2]] as const) {
+      corners.push([x + lx * cos - lz * sin, z + lx * sin + lz * cos])
+    }
+    for (const fb of footprintBoxes(corners)) {
+      sink.colliders.push({
+        minX: fb.minX, maxX: fb.maxX, minZ: fb.minZ, maxZ: fb.maxZ,
+        height: top, base: ground - 1.5, kind: 'building', color,
+      })
+    }
   }
   if (sink.footprints) {
     sink.footprints.push({ x, z, w: size.w, d: size.d, rot, height: size.h, color })

@@ -25,6 +25,7 @@ await esbuild.build({
     osmbuildings: 'src/game/world/osmBuildings.ts',
     mapterrain: 'src/game/world/mapTerrain.ts',
     baghdad: 'src/game/world/baghdad.ts',
+    fpc: 'src/game/world/footprintColliders.ts',
   },
   outdir: outDir,
   absWorkingDir: root,
@@ -62,6 +63,7 @@ const { loadBuildingNetwork, buildingNetwork } = require(path.join(outDir, 'bnet
 const { buildOsmBuildingsForChunk } = require(path.join(outDir, 'osmbuildings.cjs'))
 const { mapHeightAt } = require(path.join(outDir, 'mapterrain.cjs'))
 const { insideBaghdad } = require(path.join(outDir, 'baghdad.cjs'))
+const { footprintBoxes } = require(path.join(outDir, 'fpc.cjs'))
 
 await loadRoadNetwork()
 await loadBuildingNetwork()
@@ -153,8 +155,10 @@ const fail = (msg) => { failures++; console.log('FAIL:', msg) }
 
 // --- 4. Buildings ------------------------------------------------------------
 {
-  console.log(`buildings loaded: ${bnet.buildings.length}`)
+  const fillCount = bnet.buildings.filter((b) => (b.kind & 32) !== 0).length
+  console.log(`buildings loaded: ${bnet.buildings.length} (${bnet.buildings.length - fillCount} mapped + ${fillCount} roadside fill)`)
   if (bnet.buildings.length < 30000) fail('building set suspiciously small')
+  if (fillCount < 150000) fail(`roadside fill missing/thin: only ${fillCount} fill buildings — unmapped districts would be empty again`)
   let inRiver = 0, heights = []
   for (const b of bnet.buildings) {
     heights.push(b.height)
@@ -172,15 +176,59 @@ const fail = (msg) => { failures++; console.log('FAIL:', msg) }
   let nearestSpawn = Infinity
   for (const b of bnet.buildings) nearestSpawn = Math.min(nearestSpawn, Math.hypot(b.cx - 10, b.cz - 60))
   console.log(`nearest building to spawn: ${nearestSpawn.toFixed(0)} m`)
-  if (nearestSpawn > 700) fail(`no buildings near spawn (nearest ${nearestSpawn.toFixed(0)} m)`)
-  for (const [label, cx, cz] of [['densest chunk', 4, -6], ['spawn area chunk', 2, -1], ['karrada side chunk', 8, -1]]) {
+  if (nearestSpawn > 250) fail(`no buildings near spawn (nearest ${nearestSpawn.toFixed(0)} m)`)
+  for (const [label, cx, cz] of [['densest chunk', 4, -6], ['spawn area chunk', 2, -1], ['karrada side chunk', 8, -1], ['fill-only chunk (0 mapped)', -20, -12]]) {
     const t0 = Date.now()
     const fab = buildOsmBuildingsForChunk(terrain, bnet, cx, cz)
     const geo = fab?.builder.build()
     const verts = geo ? geo.getAttribute('position').count : 0
-    console.log(`${label} (${cx},${cz}): ${fab ? fab.colliders.length : 0} buildings, ${verts} verts, built in ${Date.now() - t0} ms`)
+    console.log(`${label} (${cx},${cz}): ${fab ? fab.colliders.length : 0} collider boxes, ${verts} verts, built in ${Date.now() - t0} ms`)
     if (label === 'densest chunk' && (!fab || fab.colliders.length < 200)) fail('densest chunk did not build its buildings')
+    if (label.startsWith('fill-only') && (!fab || fab.colliders.length < 50)) fail('fill-only chunk (no OSM mapping) still builds empty')
   }
+}
+
+// --- 4b. Collision boxes hug rotated footprints ------------------------------
+{
+  const inRing = (x, z, ring) => {
+    let ins = false
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, zi] = ring[i], [xj, zj] = ring[j]
+      if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) ins = !ins
+    }
+    return ins
+  }
+  let tested = 0, agreeNew = 0, agreeOld = 0, samples = 0, boxesPer = 0
+  for (const b of bnet.buildings) {
+    if (tested >= 60) break
+    const ring = []
+    for (let k = 0; k < b.count; k++) ring.push([bnet.x(b.start + k), bnet.z(b.start + k)])
+    if (ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]) ring.pop()
+    if (ring.length < 4) continue
+    // Only clearly rotated footprints (bbox much bigger than the polygon).
+    let a2 = 0
+    for (let i = 0; i < ring.length; i++) { const [x, z] = ring[i], [nx, nz] = ring[(i + 1) % ring.length]; a2 += x * nz - nx * z }
+    const area = Math.abs(a2) / 2
+    const bbArea = (b.maxX - b.minX) * (b.maxZ - b.minZ)
+    if (!area || bbArea / area < 1.45) continue
+    tested++
+    const boxes = footprintBoxes(ring)
+    boxesPer += boxes.length
+    for (let x = b.minX - 2; x <= b.maxX + 2; x += 1.3) {
+      for (let z = b.minZ - 2; z <= b.maxZ + 2; z += 1.3) {
+        samples++
+        const inside = inRing(x, z, ring)
+        const inNew = boxes.some((fb) => x >= fb.minX && x <= fb.maxX && z >= fb.minZ && z <= fb.maxZ)
+        const inOld = x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ
+        if (inNew === inside) agreeNew++
+        if (inOld === inside) agreeOld++
+      }
+    }
+  }
+  const pct = (n) => (100 * n / Math.max(1, samples)).toFixed(1)
+  console.log(`collider vs footprint on ${tested} rotated buildings: staircase ${pct(agreeNew)}% (${(boxesPer / Math.max(1, tested)).toFixed(1)} boxes/building) vs single-AABB ${pct(agreeOld)}%`)
+  if (tested >= 20 && agreeNew / samples < 0.85) fail('staircase colliders still disagree with footprints')
+  if (tested >= 20 && agreeNew <= agreeOld) fail('staircase colliders no better than the old single AABB')
 }
 
 // --- 5. Bridge promotion on the real river -----------------------------------

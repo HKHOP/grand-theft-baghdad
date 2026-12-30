@@ -1,4 +1,5 @@
 import type { BuildingNetwork } from './BuildingNetwork'
+import { footprintBoxes } from './footprintColliders'
 import { MeshBuilder } from './geometry'
 import { colorVariation } from './palettes'
 import { riverInfoAt } from './tigris'
@@ -239,7 +240,9 @@ export function buildOsmBuildingsForChunk(
     if (kind !== 4 && kind !== 5) {
       const floors = Math.max(1, Math.round((b.height - 0.4) / 3.0))
       let windows = 0
-      const maxWindows = 48
+      // Mapped buildings get full fenestration; procedural fill (kind&32)
+      // is capped lower so filled chunks stay cheap to build/stream.
+      const maxWindows = (b.kind & 32) !== 0 ? 20 : 48
       for (let i = 0; i < n && windows < maxWindows; i++) {
         const a = ring[i], c = ring[(i + 1) % n]
         const dx = c.x - a.x, dz = c.z - a.z, len = Math.hypot(dx, dz)
@@ -286,10 +289,15 @@ export function buildOsmBuildingsForChunk(
       }
     }
 
-    colliders.push({
-      minX: b.minX, maxX: b.maxX, minZ: b.minZ, maxZ: b.maxZ,
-      height: top, base: y0, kind: 'building', color,
-    })
+    // Collision follows the footprint: a rotated building gets a staircase
+    // of tight AABBs hugging its walls, not one big axis-aligned box whose
+    // invisible walls sit metres off the visible ones.
+    for (const fb of footprintBoxes(ring)) {
+      colliders.push({
+        minX: fb.minX, maxX: fb.maxX, minZ: fb.minZ, maxZ: fb.maxZ,
+        height: top, base: y0, kind: 'building', color,
+      })
+    }
   }
 
   if (colliders.length === 0 || builder.isEmpty) return null

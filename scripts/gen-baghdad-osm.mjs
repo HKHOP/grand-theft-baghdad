@@ -24,6 +24,7 @@
 import { writeFileSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { buildFillRecords, packBuildingsBin } from './gen-fill-buildings.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const LON0 = 44.37730752, LAT0 = 33.33328819
@@ -359,19 +360,15 @@ async function buildBuildings(tigris) {
     const height = estimateHeight(tags, kind & 15, area, el.id)
     out.push({ kind, heightDm: Math.round(height * 10), pts: simp.map(([x, z]) => [Math.round(x), Math.round(z)]) })
   }
-  out.sort((a, b) => 0) // keep fetch order (stable); chunk index handles lookup
-  console.log(`[buildings] packing ${out.length} buildings`)
-  const totalPts = out.reduce((s, b) => s + b.pts.length, 0)
-  const buf = Buffer.alloc(12 + out.length * 5 + totalPts * 4)
-  buf.write('GTBB', 0, 'ascii')
-  buf.writeUInt32LE(out.length, 4)
-  buf.writeUInt32LE(totalPts, 8)
-  let o = 12
-  for (const b of out) { buf.writeUInt8(b.kind, o); buf.writeUInt16LE(b.heightDm, o + 1); buf.writeUInt16LE(b.pts.length, o + 3); o += 5 }
-  for (const b of out) for (const [x, z] of b.pts) { buf.writeInt16LE(x, o); buf.writeInt16LE(z, o + 2); o += 4 }
+  // Procedural infill along the real roads where OSM mapping is blank
+  // (scripts/gen-fill-buildings.mjs; kind flag 32). Without it, whole
+  // districts with mapped streets have no buildings at all.
+  const fill = buildFillRecords(out)
+  const all = [...out, ...fill]
+  const buf = packBuildingsBin(all)
   writeFileSync(join(ROOT, 'src/game/world/buildings.bin'), buf)
   const hs = out.map((b) => b.heightDm / 10).sort((a, b) => a - b)
-  console.log(`[buildings] buildings.bin ${(buf.length / 1024).toFixed(0)} KiB, height median ${hs[Math.floor(hs.length / 2)].toFixed(1)} m, max ${hs[hs.length - 1]} m`)
+  console.log(`[buildings] buildings.bin ${(buf.length / 1048576).toFixed(1)} MiB — ${out.length} mapped + ${fill.length} fill; mapped height median ${hs[Math.floor(hs.length / 2)].toFixed(1)} m, max ${hs[hs.length - 1]} m`)
   return out.length
 }
 

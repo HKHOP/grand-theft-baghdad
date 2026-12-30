@@ -4,8 +4,10 @@ import buildingsUrl from './buildings.bin?url'
  * Baghdad's real building footprints, loaded from OpenStreetMap.
  *
  * `buildings.bin` holds every `building=*` way/relation inside the city
- * boundary (42 049 footprints), packed as int16 world metres by
- * scripts/gen-baghdad-osm.mjs:
+ * boundary (42 043 mapped footprints), packed as int16 world metres by
+ * scripts/gen-baghdad-osm.mjs, PLUS procedural infill along the real roads
+ * in the areas OSM hasn't mapped (kind flag 32, scripts/gen-fill-buildings.mjs)
+ * — together ~355k buildings:
  *
  *   'GTBB' | uint32 buildings | uint32 points
  *   per building: uint8 kind, uint16 heightDm, uint16 pointCount
@@ -41,7 +43,9 @@ export class BuildingNetwork {
   readonly buildings: BuildingRecord[] = []
   private px: Int16Array
   private pz: Int16Array
-  private chunkIndex = new Map<number, number[]>()
+  /** Centroid buckets by 256 m chunk (streaming) and 512 m cell (rect queries). */
+  private chunkBuckets = new Map<number, number[]>()
+  private cellBuckets = new Map<number, number[]>()
 
   constructor(buf: ArrayBuffer) {
     const head = new DataView(buf)
@@ -80,32 +84,45 @@ export class BuildingNetwork {
       })
       p += count
     }
+    // Bucket by centroid once at load: with the procedural fill included the
+    // set is ~355k buildings, and a linear scan per streamed chunk (or per
+    // map frame) would add up fast. Rect queries expand by one 512 m cell
+    // margin so buildings whose bbox reaches into the rect still match.
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i]
+      const ck = (Math.floor(b.cx / CHUNK) + 512) * 2048 + (Math.floor(b.cz / CHUNK) + 512)
+      let cl = this.chunkBuckets.get(ck)
+      if (!cl) { cl = []; this.chunkBuckets.set(ck, cl) }
+      cl.push(i)
+      const gk = (Math.floor(b.cx / 512) + 512) * 2048 + (Math.floor(b.cz / 512) + 512)
+      let gl = this.cellBuckets.get(gk)
+      if (!gl) { gl = []; this.cellBuckets.set(gk, gl) }
+      gl.push(i)
+    }
   }
 
   /** Building indices whose bounding box overlaps a rect (map queries). */
   buildingsInRect(minX: number, maxX: number, minZ: number, maxZ: number): number[] {
     const out: number[] = []
-    for (let i = 0; i < this.buildings.length; i++) {
-      const b = this.buildings[i]
-      if (b.maxX < minX || b.minX > maxX || b.maxZ < minZ || b.minZ > maxZ) continue
-      out.push(i)
+    const gx0 = Math.floor((minX - 512) / 512), gx1 = Math.floor((maxX + 512) / 512)
+    const gz0 = Math.floor((minZ - 512) / 512), gz1 = Math.floor((maxZ + 512) / 512)
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const list = this.cellBuckets.get((gx + 512) * 2048 + (gz + 512))
+        if (!list) continue
+        for (const i of list) {
+          const b = this.buildings[i]
+          if (b.maxX < minX || b.minX > maxX || b.maxZ < minZ || b.minZ > maxZ) continue
+          out.push(i)
+        }
+      }
     }
     return out
   }
 
-  /** Building indices belonging to a chunk (by centroid), cached per chunk. */
+  /** Building indices belonging to a chunk (by centroid). */
   buildingsInChunk(cx: number, cz: number): number[] {
-    const key = cx * 100003 + cz
-    const hit = this.chunkIndex.get(key)
-    if (hit) return hit
-    const minX = cx * CHUNK, maxX = minX + CHUNK
-    const minZ = cz * CHUNK, maxZ = minZ + CHUNK
-    const list: number[] = []
-    for (let i = 0; i < this.buildings.length; i++) {
-      const b = this.buildings[i]
-      if (b.cx >= minX && b.cx < maxX && b.cz >= minZ && b.cz < maxZ) list.push(i)
-    }
-    return this.chunkIndex.set(key, list), list
+    return this.chunkBuckets.get((cx + 512) * 2048 + (cz + 512)) ?? []
   }
 
   /** Point accessors for the mesh builder / maps. */

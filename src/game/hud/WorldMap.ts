@@ -341,7 +341,7 @@ export function drawWorldMap(canvas: HTMLCanvasElement, map: WorldMapData, view:
     ctx.lineJoin = 'round'
     let drawn = 0
     for (const bi of bids) {
-      if (++drawn > 6000) break
+      if (++drawn > 15000) break
       const b = bnet.buildings[bi]
       ctx.beginPath()
       for (let k = 0; k < b.count; k++) {
