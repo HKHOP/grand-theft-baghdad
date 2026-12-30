@@ -316,6 +316,14 @@ export class Character {
     this.mantle = null; this.mantleBlend = 0
     this.pendingJumpT = 0; this.jumpBufferT = 0; this.coyoteT = 0; this.crouchAmt = 0
     this.group.rotation.set(0, yaw, 0)
+    // Wipe the ragdoll's leftover skeleton. The walk animation only writes the
+    // joints it drives, and the ragdoll has just written quaternions onto ALL
+    // of them — without this a body that died mid-tumble respawns standing
+    // with its head still thrown back (the neck kept the ragdoll's aim).
+    for (const o of this.rigBones()) {
+      o.rotation.set(0, 0, 0)
+      o.quaternion.set(0, 0, 0, 1)
+    }
     this.health.reset()
     this.rag?.stop()
     this.rag = null

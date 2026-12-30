@@ -673,7 +673,13 @@ export function createGame(
 
     // Fatal damage starts the death sequence (slow motion → title → fade →
     // respawn → reveal). It runs on real time in tick().
-    if (local.health.dead && !deathScreen.active) deathScreen.start()
+    if (local.health.dead && !deathScreen.active) {
+      // The death sting starts with the death; its length sets when the
+      // picture fades to black (DeathScreen holds the title at least
+      // minTitleHold after it appears).
+      const clip = sfx.playUi(wastedUrl, 0.95)
+      deathScreen.start(clip)
+    }
 
     sessionTime += dt
     const rideCar = cars.driving ?? (isClient && selfCar !== null ? cars.list[selfCar] : null)
@@ -839,12 +845,6 @@ export function createGame(
     pump()
     // --- death sequence (real time, so the pacing ignores the slow motion) --
     deathScreen.update(realDt)
-    if (deathScreen.takeTitleCue()) {
-      // The clip drives the hold before the fade to black; if audio is blocked
-      // (muted tab, blocked autoplay) fall back to the configured hold.
-      const clip = sfx.playUi(wastedUrl, 0.95)
-      if (clip > 0.2) deathScreen.holdTitle(clip)
-    }
     if (deathScreen.takeRespawnPulse()) respawn() // respawn while fully black
     timeScale = 1 + (CONFIG.death.slowmo - 1) * deathScreen.slowmo
     // Death camera: pull back onto the body and drift slowly round it.

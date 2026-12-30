@@ -663,7 +663,8 @@ export const CONFIG = {
   death: {
     slowmo: 0.25, // world time scale while the sequence plays
     titleDelay: 2.2, // s of slow-motion desaturating before "Wasted" appears
-    titleHold: 3.2, // s the title holds (the sound's length overrides this)
+    titleHold: 3.2, // s after the title before the fade when no sound plays
+    minTitleHold: 1.4, // s the title stays readable before the fade, at least
     fadeTime: 0.9, // s fading to black after the title
     blackTime: 0.55, // s held fully black — the respawn happens in here
     revealTime: 1.2, // s fading back into the game

@@ -150,13 +150,31 @@ console.log('\n4. immunity window')
   check('a dead body takes no further damage', fenix.damageFall(40) === 0)
 }
 
-console.log('\n5. respawn restores health')
+console.log('\n5. respawn restores health + a clean body')
 {
   const ch = mkChar()
   ch.knock(30, 0, 1, 40)
   check('the bar is empty after a fatal hit', ch.health.dead, `${fmt(ch.health.hp)} hp`)
   ch.spawn(0, 0, 0) // what respawn() does
   check('spawn() refills it', ch.health.hp === ch.health.max && !ch.health.dead, `${fmt(ch.health.hp)} hp`)
+
+  // The ragdoll writes quaternions onto EVERY bone; the walk animation only
+  // drives the joints it knows. Without wiping the rig on spawn a body that
+  // died mid-tumble respawned with its head still thrown back.
+  const bonesOf = (c) => [c.rig.hips, c.rig.spine, c.rig.neck, c.rig.head, c.rig.armL, c.rig.armR,
+    c.rig.foreL, c.rig.foreR, c.rig.legL, c.rig.legR, c.rig.shinL, c.rig.shinR, c.rig.ankleL, c.rig.ankleR]
+  const fresh = mkChar()
+  for (let i = 0; i < 120; i++) fresh.step(DT, wish, false, false)
+  const refQ = bonesOf(fresh).map((b) => b.quaternion.clone())
+  const dead = mkChar()
+  dead.goRagdoll(2, 0, 1.5)
+  for (let i = 0; i < 90; i++) dead.step(DT, wish, false, false)
+  dead.spawn(0, 0, 0)
+  for (let i = 0; i < 120; i++) dead.step(DT, wish, false, false)
+  let worst = 0
+  bonesOf(dead).forEach((b, i) => { worst = Math.max(worst, b.quaternion.angleTo(refQ[i]) * 180 / Math.PI) })
+  check('the respawned body poses exactly like a fresh one (no ragdoll leftovers)', worst < 3,
+    `worst bone off by ${fmt(worst, 1)}° (was 45° at the neck)`)
 }
 
 console.log(failures === 0 ? '\nALL HEALTH CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`)

@@ -84,7 +84,8 @@ const screen = new DeathScreen(parent)
 const el = parent.children[0]
 
 console.log('\n1. timeline')
-screen.start()
+const CLIP = 3.1 // pretend the death sting is 3.1 s long
+screen.start(CLIP) // the sting starts with the death
 check('starts in slow motion', screen.phase === 'slowmo' && screen.active)
 check('the container is desaturated', parent.classList.contains('death-gray'))
 check('the overlay is shown', el.classList.contains('show'))
@@ -104,7 +105,6 @@ for (let i = 0; i < 60 * 30 && endAt === null; i++) {
     cueCount++
     titleAt = t
     check('the title cue fires in the slow-motion phase', screen.phase === 'title', screen.phase)
-    screen.holdTitle(2.4) // pretend the clip is 2.4 s long
   }
   if (screen.takeRespawnPulse()) {
     pulseCount++
@@ -122,9 +122,14 @@ check('the title cue fires exactly once', cueCount === 1, `${cueCount}`)
 check('the respawn pulse fires exactly once', pulseCount === 1, `${pulseCount}`)
 check('the title appears after the configured delay', titleAt !== null && Math.abs(titleAt - D.titleDelay) < 0.08,
   `${fmt(titleAt)} s vs ${D.titleDelay} s`)
-check('the title holds for the clip length', pulseAt !== null && titleAt !== null &&
-  Math.abs((pulseAt - titleAt) - (2.4 + D.fadeTime)) < 0.1,
-  `${fmt(pulseAt - titleAt)} s after the title (2.4 s clip + ${D.fadeTime} s fade)`)
+// Black lands when the sting has finished AND the title has been readable
+// for at least minTitleHold — whichever comes later.
+const wantBlack = Math.max(CLIP, D.titleDelay + D.minTitleHold) + D.fadeTime
+check('the fade waits for the sting to finish', pulseAt !== null && Math.abs(pulseAt - wantBlack) < 0.1,
+  `black at ${fmt(pulseAt)} s, expected ${fmt(wantBlack)} s (clip ${CLIP} s, title ${D.titleDelay} + ${D.minTitleHold} s, fade ${D.fadeTime} s)`)
+check('the title is still held long enough to read', titleAt !== null && pulseAt !== null &&
+  pulseAt - titleAt >= D.minTitleHold + D.fadeTime - 0.06,
+  `${fmt(pulseAt - titleAt - D.fadeTime)} s of title before the fade (min ${D.minTitleHold} s)`)
 check('the screen reaches full black', blackPeak > 0.999, `peak --black ${fmt(blackPeak, 3)}`)
 check('the reveal starts from black', revealStartBlack !== null && revealStartBlack > 0.9, fmt(revealStartBlack, 3))
 check('the whole sequence ends', endAt !== null, endAt === null ? 'still running' : `${fmt(endAt)} s`)
@@ -140,7 +145,22 @@ check('slow motion returns to real time', screen.slowmo === 0, `now ${fmt(screen
 check('the death camera pulls out', camPeak > 0.85, `peak ${fmt(camPeak)}`)
 check('the death camera returns to the normal view', screen.cameraPull === 0, `now ${fmt(screen.cameraPull, 3)}`)
 
-console.log('\n3. a second death replays the sequence')
+console.log('\n3. a short sting still leaves the title readable')
+{
+  const s2 = new DeathScreen(parent)
+  s2.start(0.6) // a very short clip: the title must not be cut instantly
+  let t2 = 0, fadeAt = null
+  for (let i = 0; i < 60 * 10 && fadeAt === null; i++) {
+    s2.update(DT)
+    t2 += DT
+    if (s2.phase === 'fade') fadeAt = t2
+  }
+  check('a short sting still holds the title for the minimum', fadeAt !== null &&
+    fadeAt >= D.titleDelay + D.minTitleHold - 0.05, `fade at ${fmt(fadeAt)} s`)
+  s2.dispose()
+}
+
+console.log('\n4. a second death replays the sequence')
 screen.start()
 check('restarting works', screen.active && screen.phase === 'slowmo')
 screen.dispose()

@@ -30,8 +30,8 @@ export class DeathScreen {
   private t = 0
   /** Seconds since the sequence started (drives the camera blend). */
   private elapsed = 0
-  /** How long the title holds before the fade (the sound's length). */
-  private hold: number = CONFIG.death.titleHold
+  /** Seconds from the death to the fade to black (the sting's length). */
+  private fadeAt: number = CONFIG.death.titleDelay + CONFIG.death.titleHold
   private titleCue = false
   private respawnPulse = false
   /** 0…1 slow-motion envelope (0 = real time). */
@@ -62,23 +62,25 @@ export class DeathScreen {
   /** Seconds since the sequence started. */
   get time(): number { return this.elapsed }
 
-  /** Start the sequence (ignored if one is already running). */
-  start() {
+  /**
+   * Start the sequence (ignored if one is already running). `clipSeconds` is
+   * the length of the death sting that starts with the death: the fade to
+   * black waits for it to finish (but never cuts the title short).
+   */
+  start(clipSeconds = 0) {
     if (this.active) return
+    const D = CONFIG.death
     this.phaseName = 'slowmo'
     this.t = 0
     this.elapsed = 0
     this.titleCue = false
     this.respawnPulse = false
-    this.hold = CONFIG.death.titleHold
+    // Audio blocked / still decoding: fall back to the configured hold.
+    const soundEnd = clipSeconds > 0.2 ? clipSeconds : D.titleDelay + D.titleHold
+    this.fadeAt = Math.max(D.titleDelay + D.minTitleHold, soundEnd)
     this.root.style.setProperty('--black', '0')
     this.root.classList.add('show')
     this.parent.classList.add('death-gray') // CSS transitions the desaturation in
-  }
-
-  /** Seconds the title holds before the fade — set it to the clip's length. */
-  holdTitle(seconds: number) {
-    this.hold = Math.max(0.4, seconds)
   }
 
   /** True once, on the frame the title appears (play the sound now). */
@@ -111,7 +113,8 @@ export class DeathScreen {
         }
         break
       case 'title':
-        if (this.t >= this.hold) { this.phaseName = 'fade'; this.t = 0 }
+        // The fade waits for the sting to end, measured from the death.
+        if (this.elapsed >= this.fadeAt) { this.phaseName = 'fade'; this.t = 0 }
         break
       case 'fade': {
         const u = Math.min(1, this.t / D.fadeTime)
