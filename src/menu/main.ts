@@ -1,5 +1,6 @@
 import './menu.css'
 import type { GameHandle, GameMode, Quality } from '../shared/session'
+import { unlockAudio } from '../game/audio/audioContext'
 import { playIntro } from './intro'
 import { preloadMenuMusic, startMenuMusic, stopMenuMusic, setMenuMusicEnabled, setMenuMusicVolume } from './music'
 
@@ -40,6 +41,14 @@ const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()
 const setLoad = (pct: number, msg?: string) => {
   loadFill.style.width = `${pct}%`
   if (msg) loadStatus.textContent = msg
+}
+
+// iOS Safari only lets the Web Audio context start from a real gesture. The
+// game's audio graph is built much later (lazy chunk + world build), by which
+// time that gesture has expired — so prime the shared context on the very
+// first tap / key press, and again on the play buttons.
+for (const ev of ['pointerdown', 'keydown', 'touchstart']) {
+  window.addEventListener(ev, () => unlockAudio(), { passive: true })
 }
 
 // No right-click / long-press menus over the game UI (inputs excluded).
@@ -121,6 +130,7 @@ for (const [i, el] of items.entries()) {
 }
 
 function activate(id: string) {
+  unlockAudio() // synchronous, inside the gesture (iOS)
   if (id === 'btn-solo') void startGame('solo')
   else if (id === 'btn-host') void startGame('host')
   else if (id === 'btn-join') {
@@ -177,7 +187,7 @@ function tryJoin() {
   if (code.length < 4) { setStatus('Enter the host’s room code first (at least 4 characters).', true); codeInput.focus(); return }
   void startGame('join', code)
 }
-$('btn-join-confirm').addEventListener('click', tryJoin)
+$('btn-join-confirm').addEventListener('click', () => { unlockAudio(); tryJoin() })
 
 // --- Game launch (lazy chunk — the only place Three.js enters) ----------
 let game: GameHandle | null = null

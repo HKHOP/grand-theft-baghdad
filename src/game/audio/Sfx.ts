@@ -1,5 +1,6 @@
 import ambienceUrl from '../assets/ambiance-desert-1.mp3'
 import { STEP_BANKS, type Surface } from './stepBanks'
+import { sharedAudioContext } from './audioContext'
 
 /**
  * Game audio: one looping ambience bed + one-shot footsteps.
@@ -19,8 +20,11 @@ import { STEP_BANKS, type Surface } from './stepBanks'
  * ambience is a stereo bed played straight to the output.
  */
 
-const AMBIENCE_LEVEL = 0.34 // looping city bed, relative to the user volume
-const STEP_LEVEL = 0.85 // footsteps, relative to the user volume
+// The recordings themselves are mastered very quietly (ambiance peaks at
+// -22.5 dBFS, the sand steps at -17.6), so the layers are lifted here instead
+// of rewriting the assets. Measured with ffmpeg volumedetect.
+const AMBIENCE_LEVEL = 9 // ~+19 dB: brings the bed up to a comfortable level
+const STEP_LEVEL = 1.15 // footsteps, before the per-surface match gain
 const PAUSE_DUCK = 0.12 // how far the ambience drops while paused
 const FADE_S = 1.4 // ambience fade-in / fade-out
 
@@ -62,19 +66,33 @@ export function createSfx(): Sfx {
   const buffers = new Map<string, AudioBuffer>()
   const pending = new Map<string, Promise<AudioBuffer | null>>()
 
+  /** Resume after an interruption (iOS suspends the context on focus loss). */
+  const retryResume = () => {
+    if (ctx && ctx.state === 'suspended') void ctx.resume().catch(() => { /* needs a gesture */ })
+  }
+
   function ensureContext(): AudioContext | null {
     if (disposed) return null
     if (ctx) return ctx
-    const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    if (!Ctor) return null
-    try {
-      ctx = new Ctor()
-    } catch {
-      return null
-    }
+    const c = sharedAudioContext()
+    if (!c) return null
+    ctx = c
     master = ctx.createGain()
     master.gain.value = userVolume()
-    master.connect(ctx.destination)
+    // Safety limiter: the ambience/step gains above are large, this keeps
+    // stacked sources (steps + bed) from clipping the output.
+    const limiter = ctx.createDynamicsCompressor()
+    limiter.threshold.value = -10
+    limiter.knee.value = 12
+    limiter.ratio.value = 6
+    limiter.attack.value = 0.003
+    limiter.release.value = 0.22
+    master.connect(limiter).connect(ctx.destination)
+    // Any later gesture retries a suspended context (iOS interruptions).
+    for (const ev of ['pointerdown', 'keydown', 'touchstart']) {
+      window.addEventListener(ev, retryResume, { passive: true })
+    }
+    document.addEventListener('visibilitychange', retryResume)
     const l = ctx.listener
     // Old (pre-3D) listener API: default position is the origin facing -Z,
     // which is fine until the first setListener() call arrives.
@@ -150,7 +168,7 @@ export function createSfx(): Sfx {
       if (disposed) return
       const c = ensureContext()
       if (!c) return
-      if (c.state === 'suspended') void c.resume()
+      if (c.state === 'suspended') void c.resume().catch(() => { /* next gesture retries */ })
       void startAmbience()
       // Warm the footstep banks so the first step isn't silent.
       for (const bank of Object.values(STEP_BANKS)) void loadBuffer(bank.url)
@@ -188,8 +206,9 @@ export function createSfx(): Sfx {
       const c = ctx
       if (!c || disposed || paused || !master || c.state !== 'running') return
       const bank = STEP_BANKS[surface]
+      if (!bank) return
       const buf = buffers.get(bank.url)
-      if (!bank || !buf) return // still decoding: silence beats a wrong step
+      if (!buf) return // still decoding: silence beats a wrong step
       const slot = bank.slots[(Math.random() * bank.slots.length) | 0]
       const [offset, dur] = slot
       const playable = Math.min(dur, buf.duration - offset)
@@ -203,7 +222,8 @@ export function createSfx(): Sfx {
       const g = c.createGain()
       const t = c.currentTime
       // Louder and shorter when running, softer when walking.
-      const level = STEP_LEVEL * (0.45 + 0.55 * Math.min(1, Math.max(0, (speed - 0.8) / 5.5)))
+      const level = STEP_LEVEL * bank.gain
+        * (0.45 + 0.55 * Math.min(1, Math.max(0, (speed - 0.8) / 5.5)))
       const release = Math.max(0.02, playable / src.playbackRate.value - 0.045)
       g.gain.setValueAtTime(0, t)
       g.gain.linearRampToValueAtTime(level, t + 0.006)
@@ -241,14 +261,17 @@ export function createSfx(): Sfx {
       ambSource?.disconnect()
       ambGain?.disconnect()
       master?.disconnect()
-      const c = ctx
+      for (const ev of ['pointerdown', 'keydown', 'touchstart']) {
+        window.removeEventListener(ev, retryResume)
+      }
+      document.removeEventListener('visibilitychange', retryResume)
+      // The context itself is shared with the menu — leave it running.
       ctx = null
       master = null
       ambGain = null
       ambSource = null
       buffers.clear()
       pending.clear()
-      if (c) void c.close().catch(() => {})
     },
   }
 }
