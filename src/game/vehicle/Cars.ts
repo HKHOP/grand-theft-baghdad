@@ -238,7 +238,7 @@ export class Cars {
       const wx = car.x + spot.x * c + spot.z * s
       const wz = car.z - spot.x * s + spot.z * c
       this.env.scene.add(char.group)
-      char.group.position.set(wx, this.env.ground(wx, wz), wz)
+      char.group.position.set(wx, this.env.ground(wx, wz, car.y), wz)
       char.group.rotation.set(0, car.yaw + Math.atan2(sd.x - spot.x, sd.z - spot.z), 0)
       char.yaw = char.group.rotation.y
       char.velocity.set(0, 0, 0)
@@ -579,7 +579,9 @@ export class Cars {
         if (car) {
           const s = Math.sin(car.yaw), c = Math.cos(car.yaw)
           const spot = seatStandSpot(car.rig.def, this.seatIndex)
-          char.group.position.set(car.x + spot.x * c + spot.z * s, this.env.ground(car.x, car.z), car.z - spot.x * s + spot.z * c)
+          const wx = car.x + spot.x * c + spot.z * s
+          const wz = car.z - spot.x * s + spot.z * c
+          char.group.position.set(wx, this.env.ground(wx, wz, car.y), wz)
         }
       }
       char.yaw = car ? car.yaw : char.yaw

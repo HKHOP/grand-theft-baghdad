@@ -47,8 +47,8 @@ export interface EntryCtx {
   car: Car
   char: Character
   scene: THREE.Scene
-  /** Physics floor sampler for the walk-up. */
-  ground: (x: number, z: number) => number
+  /** Physics floor sampler for the walk-up (refY keeps overhead decks ceilings). */
+  ground: (x: number, z: number, refY?: number) => number
   /** Which seat the player is taking (or leaving). */
   seat: number
 }
@@ -692,7 +692,9 @@ export class CarEntry {
     const x = spot.x, z = spot.z
     const wx = car.x + x * c + z * s
     const wz = car.z - x * s + z * c
-    return out.set(wx, ctx.ground(wx, wz), wz)
+    // Sample the floor relative to the car, so a bridge deck overhead stays
+    // a ceiling instead of teleporting the driver onto it when stepping out.
+    return out.set(wx, ctx.ground(wx, wz, car.y), wz)
   }
 
   /** Move the character into the seat anchor (car-local space). */

@@ -300,5 +300,40 @@ console.log('===================================================================
     JSON.stringify(events.map((e) => e.phase)))
 }
 
+// =========================================================================
+console.log('\n9. exiting under a bridge stays on the road below the deck')
+// =========================================================================
+{
+  const DECK = 8
+  // Same rule as World.ground: a deck more than STEP_UP above refY is a
+  // ceiling, not the floor. With no refY (Infinity) the deck wins.
+  const ground = (x, z, refY = Infinity) => (DECK <= refY + 0.6 ? DECK : 0)
+  const scene = new THREE.Scene()
+  const cars = new Cars({ scene, colliders: [], ground, surface: () => 'asphalt' })
+  const car = new Car(mockRig('hilux'))
+  car.placeAt(0, 0, 0, (x, z) => ground(x, z, 0))
+  cars.list.push(car)
+  const def = car.rig.def
+  const spot = seatStandSpot(def, 0)
+  const char = new Character('P', 0x2e7d6b, [], () => 0, null)
+  char.spawn(spot.x, spot.z, 0)
+  cars.tryInteract(char, 'host')
+  runFor(cars, char, 8, () => cars.entry.driving)
+  check('seated on the lower road under the deck', cars.entry.driving && Math.abs(car.y) < 1e-6,
+    `car y ${car.y.toFixed(2)} m`)
+  cars.tryInteract(char, 'host')
+  runFor(cars, char, 6, () => !cars.entry.active)
+  check('calm exit completes under the bridge', !cars.entry.active && !cars.seated)
+  check('driver stays on the lower road, not lifted onto the deck', char.position.y < 1,
+    `y ${char.position.y.toFixed(2)} m (deck at ${DECK} m)`)
+
+  const peer = new Character('Q', 0x35548f, [], () => 0, null)
+  peer.spawn(spot.x, spot.z, 0)
+  cars.remoteInteract('peer-r', peer) // enter
+  cars.remoteInteract('peer-r', peer) // exit
+  check('remote exit also stays below the deck', peer.group.position.y < 1,
+    `y ${peer.group.position.y.toFixed(2)} m`)
+}
+
 console.log(failures === 0 ? '\nALL CAR-ENTRY CHECKS PASSED' : `\n${failures} CAR-ENTRY CHECK(S) FAILED`)
 process.exit(failures === 0 ? 0 : 1)
