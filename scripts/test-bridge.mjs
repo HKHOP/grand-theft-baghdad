@@ -26,6 +26,7 @@ await esbuild.build({
     net: 'src/game/world/RoadNetwork.ts',
     mesh: 'src/game/world/roadMesh.ts',
     terrain: 'src/game/world/terrain.ts',
+    char: 'src/game/character/Character.ts',
   },
   outdir: outDir,
   absWorkingDir: root,
@@ -63,6 +64,7 @@ const THREE = require('three')
 const { loadRoadNetwork, roadNetwork } = require(path.join(outDir, 'net.cjs'))
 const { roadCollidersForChunk, bridgeHeightAt } = require(path.join(outDir, 'mesh.cjs'))
 const { getTerrain, groundAt } = require(path.join(outDir, 'terrain.cjs'))
+const { Character } = require(path.join(outDir, 'char.cjs'))
 
 await loadRoadNetwork()
 const net = roadNetwork()
@@ -71,24 +73,46 @@ const terrain = getTerrain()
 // Same ground() as World.ts (bridge deck when you are on it, terrain otherwise).
 // Only the locate step is cached — the height is evaluated per point, so the
 // ramp stays a smooth slope instead of a 1 m staircase.
-const { locateOnBridge, bridgeHeightAtLoc } = require(path.join(outDir, 'mesh.cjs'))
-const deckLocCache = new Map()
-const bridgeDeckAt = (x, z) => {
-  const ri = net.bridgeRoadAt(x, z)
-  if (ri < 0) return -Infinity
-  const key = `${ri},${Math.round(x / 2)},${Math.round(z / 2)}`
-  let loc = deckLocCache.get(key)
-  if (loc === undefined) {
-    loc = locateOnBridge(net, ri, x, z)
-    if (deckLocCache.size > 40000) deckLocCache.clear()
-    deckLocCache.set(key, loc)
-  }
-  return bridgeHeightAtLoc(net, terrain, ri, x, z, loc)
-}
+const { makeBridgeDeckFloor } = require(path.join(outDir, 'mesh.cjs'))
+// The real World.ts floor sampler: highest deck at or below the body (decks
+// can stack, and a deck overhead is a ceiling, not a floor).
+const bridgeDeckAt = makeBridgeDeckFloor(terrain, net)
 const ground = (x, z, refY = Infinity) => {
   const base = groundAt(terrain, x, z) + net.liftAt(x, z)
-  const deck = bridgeDeckAt(x, z)
-  return deck > base && refY >= deck - 0.6 ? deck : base
+  const deck = bridgeDeckAt(x, z, refY)
+  return deck > base ? deck : base
+}
+
+// --- stacked decks: a body on a lower span must not fall through it -------
+let stackedBroken = 0
+{
+  const ids = []
+  let checked = 0, bad = 0
+  let worst = ''
+  for (const r of net.roads) {
+    if (!r.bridge) continue
+    for (let i = r.start; i < r.start + r.count && checked < 400; i += 6) {
+      const x = net.x(i), z = net.z(i)
+      net.bridgeRoadsAt(x, z, ids)
+      if (ids.length < 2) continue
+      const hs = ids.map((ri) => bridgeHeightAt(net, terrain, ri, x, z)).sort((a, b) => a - b)
+      const lo = hs[0], hi = hs[hs.length - 1]
+      if (hi - lo < 1.5) continue
+      checked++
+      const onLo = ground(x, z, lo)
+      const onHi = ground(x, z, hi)
+      const base = groundAt(terrain, x, z) + net.liftAt(x, z)
+      const under = ground(x, z, base)
+      const stacked = hi - lo > 1.5 && lo > base + 0.6
+      if (stacked && (Math.abs(onLo - lo) > 0.05 || Math.abs(onHi - hi) > 0.05 || Math.abs(under - base) > 0.05)) {
+        bad++
+        if (!worst) worst = `(${x.toFixed(0)},${z.toFixed(0)}) decks ${lo.toFixed(1)}/${hi.toFixed(1)} → ground lo ${onLo.toFixed(1)} hi ${onHi.toFixed(1)} under ${under.toFixed(1)} (base ${base.toFixed(1)})`
+      }
+    }
+  }
+  stackedBroken = bad
+  console.log(`stacked-deck spots checked: ${checked}, broken: ${bad}${worst ? ' — ' + worst : ''}`)
+  if (bad > 0) console.log('FAIL: a body on a lower deck must stand on it, not fall through to the upper one / the terrain')
 }
 
 // --- pick a bridge chain with a long straight run ------------------------
@@ -175,7 +199,7 @@ const steerTo = () => {
     const [ax, az] = best.pts[i], [bx, bz] = best.pts[i + 1]
     const len = Math.hypot(bx - ax, bz - az)
     if (i + 1 > bi + 0.0001) {
-      if (acc + len >= 22) { target = [bx, bz]; break }
+      if (acc + len >= 12) { target = [bx, bz]; break }
       acc += len
       target = [bx, bz]
     }
@@ -184,7 +208,7 @@ const steerTo = () => {
   let err = Math.atan2(target[0] - car.x, target[1] - car.z) - car.yaw
   while (err > Math.PI) err -= Math.PI * 2
   while (err < -Math.PI) err += Math.PI * 2
-  return Math.max(-1, Math.min(1, -err * 2.2))
+  return Math.max(-1, Math.min(1, -err * 3.2 - car.yawRate * 0.25))
 }
 let minSpeed = car.speed
 let stalls = 0
@@ -202,7 +226,7 @@ for (let i = 0; i < 60 * 14; i++) {
   if (verbose && i % 15 === 0) {
     console.log(`  t=${(i * DT).toFixed(2)} x=${car.x.toFixed(1)} z=${car.z.toFixed(1)} ` +
       `y=${car.y.toFixed(2)} surface=${ground(car.x, car.z).toFixed(2)} ` +
-      `deck=${bridgeDeckAt(car.x, car.z) === -Infinity ? 'off' : bridgeDeckAt(car.x, car.z).toFixed(2)} ` +
+      `deck=${bridgeDeckAt(car.x, car.z, car.y) === -Infinity ? 'off' : bridgeDeckAt(car.x, car.z, car.y).toFixed(2)} ` +
       `v=${(car.speed * 3.6).toFixed(0)} km/h${car.airborne ? ' AIR' : ''} roll=${(car.rollAngle * 57.3).toFixed(0)} vy=${car.p.vy.toFixed(1)}${car.flipped ? ' FLIPPED' : ''}`)
   }
 }
@@ -221,7 +245,7 @@ console.log(`after ${(steps * DT).toFixed(1)} s: ${(car.speed * 3.6).toFixed(0)}
     const len = Math.hypot(bx - ax, bz - az)
     for (let d = 0; d < len; d += STEP) {
       const t = d / len
-      const h = bridgeDeckAt(ax + (bx - ax) * t, az + (bz - az) * t)
+      const h = bridgeDeckAt(ax + (bx - ax) * t, az + (bz - az) * t, Infinity)
       if (h === -Infinity) { prev = null; continue }
       if (prev !== null) {
         const slope = Math.abs(h - prev) / STEP
@@ -234,3 +258,39 @@ console.log(`after ${(steps * DT).toFixed(1)} s: ${(car.speed * 3.6).toFixed(0)}
   console.log(`ramp profile: max slope ${(maxSlope * 100).toFixed(0)}% over 25 cm samples, ${bad} stair steps`)
   if (bad > 0) { console.log('FAIL: the bridge ramp is stepped, not a slope'); process.exit(1) }
 }
+// --- on foot: standing on a lower deck with another one overhead ----------
+let walkBroken = 0
+{
+  const ids = []
+  let spot = null
+  for (const r of net.roads) {
+    if (!r.bridge) continue
+    for (let i = r.start; i < r.start + r.count && !spot; i += 8) {
+      const x = net.x(i), z = net.z(i)
+      net.bridgeRoadsAt(x, z, ids)
+      if (ids.length < 2) continue
+      const hs = ids.map((ri) => bridgeHeightAt(net, terrain, ri, x, z)).sort((a, b) => a - b)
+      if (hs[hs.length - 1] - hs[0] > 1.5 && hs[0] > groundAt(terrain, x, z) + 1) spot = { x, z, lo: hs[0], hi: hs[hs.length - 1] }
+    }
+  }
+  if (!spot) {
+    console.log('walk test: no stacked deck found (skipped)')
+  } else {
+    const char = new Character('WalkTest', 0x2e7d6b, [], ground, null)
+    char.spawn(spot.x, spot.z, 0)
+    char.position.y = spot.lo // stand on the LOWER span, upper deck overhead
+    char.velocity.set(0, 0, 0)
+    let minY = Infinity, maxY = -Infinity
+    for (let i = 0; i < 180; i++) {
+      char.step(1 / 60, new THREE.Vector3(0, 0, 0), false, false, false)
+      minY = Math.min(minY, char.position.y)
+      maxY = Math.max(maxY, char.position.y)
+    }
+    walkBroken = Math.abs(char.position.y - spot.lo) > 0.25 ? 1 : 0
+    console.log(`walk test at (${spot.x.toFixed(0)},${spot.z.toFixed(0)}): decks ${spot.lo.toFixed(1)}/${spot.hi.toFixed(1)}, ` +
+      `body y ${minY.toFixed(2)}..${maxY.toFixed(2)}, ended ${char.position.y.toFixed(2)} — ` +
+      `${walkBroken ? 'FAIL (fell off the lower deck)' : 'OK'}`)
+  }
+}
+if (stackedBroken > 0 || walkBroken > 0) process.exit(1)
+console.log('bridge deck floor: OK')

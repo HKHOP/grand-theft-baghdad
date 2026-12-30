@@ -166,7 +166,7 @@ export function createGame(
   const sfx = createSfx()
   sfx.start()
   local.onFootstep = (speed) =>
-    sfx.footstep(world.surfaceAt(local.position.x, local.position.z), speed,
+    sfx.footstep(world.surfaceAt(local.position.x, local.position.z, local.position.y), speed,
       local.position.x, local.position.y, local.position.z)
   // Car audio: engines, ignition, doors, horn, glass — all panned at the car.
   const carAudio = new CarAudio(sfx)
@@ -186,7 +186,7 @@ export function createGame(
     scene.add(char.group)
     // Other players' steps are spatial too: you hear where they are.
     char.onFootstep = (speed) =>
-      sfx.footstep(world.surfaceAt(char.position.x, char.position.z), speed,
+      sfx.footstep(world.surfaceAt(char.position.x, char.position.z, char.position.y), speed,
         char.position.x, char.position.y, char.position.z)
     peers.set(id, {
       char, name: name || 'Player',

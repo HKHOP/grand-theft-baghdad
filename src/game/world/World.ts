@@ -8,7 +8,7 @@ import { DISTRICTS, RIVER_HALF, SPAWN, tigrisX } from './districts'
 import { LANDMARKS } from './landmarks'
 import { buildAllLandmarks, type LandmarkInstance } from './landmarkBuilders'
 import { ALL_MAIN_ROADS } from './roads'
-import { bridgeHeightAtLoc, locateOnBridge, buildRoadMeshesForChunk, roadCollidersForChunk, type BridgeLoc } from './roadMesh'
+import { makeBridgeDeckFloor, buildRoadMeshesForChunk, roadCollidersForChunk } from './roadMesh'
 import { roadNetwork, toMapRoads } from './RoadNetwork'
 import { getTerrain, groundAt, type Terrain } from './terrain'
 import { buildTerrainChunkGeometry, terrainMaterial } from './terrainMesh'
@@ -24,9 +24,9 @@ export interface World {
   /** Physics floor height (terrain clamped to wade depth). */
   ground: (x: number, z: number, refY?: number) => number
   /** What a foot lands on at (x,z): asphalt or desert sand. */
-  surfaceAt: (x: number, z: number) => 'road' | 'sand'
+  surfaceAt: (x: number, z: number, y?: number) => 'road' | 'sand'
   /** Vehicle surface at (x,z): asphalt, sand, dirt, grass or water. */
-  surfaceKindAt: (x: number, z: number) => import('../vehicle/surface').SurfaceKind
+  surfaceKindAt: (x: number, z: number, y?: number) => import('../vehicle/surface').SurfaceKind
   /** Y of the water surface (the Tigris floods to sea level). */
   waterLevel: number
   /** Metres of water above the river bed at (x,z); 0 on dry land. */
@@ -342,42 +342,32 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
   }
 
   // Bridge decks are absolute surfaces (they can be far above the ground, or
-  // over the Tigris), so they are checked separately from the small ribbon
-  // lift. Only the expensive locate step is cached — the HEIGHT is evaluated
-  // at the exact query point, because caching it per metre turned the ramps
-  // into 1 m stairs and threw cars off them.
-  const deckLocCache = new Map<string, BridgeLoc>()
-  const bridgeDeckAt = (x: number, z: number): number => {
-    const net = roadNetwork()
-    if (!net) return -Infinity
-    const ri = net.bridgeRoadAt(x, z)
-    if (ri < 0) return -Infinity
-    const key = `${ri},${Math.round(x / 2)},${Math.round(z / 2)}`
-    let loc = deckLocCache.get(key)
-    if (loc === undefined) {
-      loc = locateOnBridge(net, ri, x, z)
-      if (deckLocCache.size > 40000) deckLocCache.clear()
-      deckLocCache.set(key, loc)
-    }
-    return bridgeHeightAtLoc(net, terrain, ri, x, z, loc)
-  }
+  // over the Tigris), so they carry their own floor sampler. Decks can stack
+  // — parallel carriageways, ramps over a deck — and the sampler returns the
+  // highest deck at or below the body, so standing on a lower span is not
+  // swallowed by the one overhead (and walking under a bridge passes, because
+  // a deck above the body is a ceiling, not a floor).
+  const netForDecks = roadNetwork()
+  const bridgeDeckAt = netForDecks ? makeBridgeDeckFloor(terrain, netForDecks) : () => -Infinity
 
-  // A bridge deck is only floor for a body that is ON it. A player walking
-  // under a bridge (refY far below the deck) keeps the ground, so they pass
-  // underneath instead of being launched up the ramp.
   const ground = (x: number, z: number, refY = Infinity) => {
     const base = groundAt(terrain, x, z) + roadLiftAt(x, z)
-    const deck = bridgeDeckAt(x, z)
-    return deck > base && refY >= deck - 0.6 ? deck : base
+    const deck = bridgeDeckAt(x, z, refY)
+    return deck > base ? deck : base
   }
-  const surfaceAt = (x: number, z: number): 'road' | 'sand' => (roadLiftAt(x, z) > 0 ? 'road' : 'sand')
+  // Standing on a bridge deck counts as road (the deck is NOT part of the
+  // ribbon lift, and over the river the ground below it reads as water/sand).
+  const onDeck = (x: number, z: number, y?: number) => y !== undefined && bridgeDeckAt(x, z, y) > groundAt(terrain, x, z) + 0.4
+  const surfaceAt = (x: number, z: number, y?: number): 'road' | 'sand' =>
+    (roadLiftAt(x, z) > 0 || onDeck(x, z, y) ? 'road' : 'sand')
   /**
    * The surface a tyre is rolling on. Roads built from the OSM network are
    * asphalt (their class sets no separate material), open terrain is sand,
    * and standing water is water. A car's own tractionLossMult decides how
    * much each one costs it (see vehicle/surface.ts).
    */
-  const surfaceKindAt = (x: number, z: number): import('../vehicle/surface').SurfaceKind => {
+  const surfaceKindAt = (x: number, z: number, y?: number): import('../vehicle/surface').SurfaceKind => {
+    if (onDeck(x, z, y)) return 'asphalt' // a bridge deck is a road, not the river under it
     if (terrain.meshHeightAt(x, z) < CONFIG.world.seaLevel - 0.35) return 'water'
     return roadLiftAt(x, z) > 0 ? 'asphalt' : 'sand'
   }

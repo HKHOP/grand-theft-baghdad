@@ -61,4 +61,4 @@ export function surfaceEffect(kind: SurfaceKind, tractionLossMult: number) {
 }
 
 /** Sampler the world hands to the vehicle physics. */
-export type SurfaceFn = (x: number, z: number) => SurfaceKind
+export type SurfaceFn = (x: number, z: number, y?: number) => SurfaceKind

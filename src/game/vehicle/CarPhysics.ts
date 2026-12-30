@@ -378,7 +378,7 @@ export class CarPhysics {
     }
     if (this.damage > 0.75) driveAccel *= clamp(1 - (this.damage - 0.75) * 3.2, 0.25, 1)
     // Surface top-speed cap: drive force fades out above surface.topSpeed.
-    const midSurf = surfaceEffect(env.surface(this.x, this.z), H.tractionLossMult)
+    const midSurf = surfaceEffect(env.surface(this.x, this.z, this.y), H.tractionLossMult)
     const capV = vTop * midSurf.topSpeed
     if (absU > capV) driveAccel *= clamp(1 - (absU - capV) / Math.max(capV * 0.25, 2), 0, 1)
 
@@ -410,7 +410,7 @@ export class CarPhysics {
       const mountY = this.y + (g.lx * sr * cp - g.lz * sp)
       const gy = env.ground(wx, wz, this.y)
       w.wx = wx; w.wz = wz; w.groundY = gy
-      w.surface = env.surface(wx, wz)
+      w.surface = env.surface(wx, wz, this.y)
       const fx = surfaceEffect(w.surface, H.tractionLossMult)
       w.surfaceGrip = fx.grip
 

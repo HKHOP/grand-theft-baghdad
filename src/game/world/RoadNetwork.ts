@@ -231,6 +231,30 @@ export class RoadNetwork {
     return best
   }
 
+  /**
+   * Every bridge deck covering (x,z), written into `out` (reused buffer).
+   *
+   * Decks can STACK: parallel carriageways, a ramp running over another
+   * deck, the two spans of a divided bridge. The old caller asked for one
+   * road and picked it by style lift, so a body on the lower deck was told
+   * about the upper one and fell straight through the floor it was standing
+   * on. Each deck's height has to be evaluated per road to know which one a
+   * body is on, so they all come back here.
+   */
+  bridgeRoadsAt(x: number, z: number, out: number[] = []): number[] {
+    out.length = 0
+    const list = this.roadsNear(x, z)
+    if (!list) return out
+    for (const ri of list) {
+      const r = this.roads[ri]
+      if (!r.bridge) continue
+      const hw = r.width / 2
+      if (x < r.minX - hw || x > r.maxX + hw || z < r.minZ - hw || z > r.maxZ + hw) continue
+      if (this.distToRoad(ri, x, z) <= hw) out.push(ri)
+    }
+    return out
+  }
+
   /** Road index of a bridge deck at (x,z), or -1. Physics stands on it. */
   bridgeRoadAt(x: number, z: number): number {
     const list = this.roadsNear(x, z)

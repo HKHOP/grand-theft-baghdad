@@ -364,6 +364,44 @@ export function bridgeHeightAt(net: RoadNetwork, terrain: Terrain, ri: number, x
   return bridgeHeightAtLoc(net, terrain, ri, x, z, locateOnBridge(net, ri, x, z))
 }
 
+/**
+ * The bridge-deck floor sampler.
+ *
+ * Several decks can cover one (x,z): parallel carriageways, a ramp crossing
+ * over a deck, divided spans. Every deck under the point is evaluated and
+ * the HIGHEST one that is at or below the body (within a step tolerance) is
+ * returned, so a player on the lower span stands on the lower span and a
+ * player on the upper span stands on the upper one. Anything above the body
+ * is ceiling, not floor — it is ignored, which is also what lets someone
+ * walk under a bridge.
+ *
+ * Only the expensive locate step is cached; the height is evaluated at the
+ * exact query point so ramps stay smooth slopes instead of 1 m stairs.
+ */
+export function makeBridgeDeckFloor(terrain: Terrain, net: RoadNetwork): (x: number, z: number, refY: number) => number {
+  const locCache = new Map<string, BridgeLoc>()
+  const ids: number[] = []
+  const STEP_UP = 0.6 // a body this far below a deck can still step onto it
+  return (x: number, z: number, refY: number): number => {
+    net.bridgeRoadsAt(x, z, ids)
+    if (ids.length === 0) return -Infinity
+    let best = -Infinity
+    for (const ri of ids) {
+      const key = `${ri},${Math.round(x / 2)},${Math.round(z / 2)}`
+      let loc = locCache.get(key)
+      if (loc === undefined) {
+        loc = locateOnBridge(net, ri, x, z)
+        if (locCache.size > 40000) locCache.clear()
+        locCache.set(key, loc)
+      }
+      const deck = bridgeHeightAtLoc(net, terrain, ri, x, z, loc)
+      if (deck > refY + STEP_UP) continue // overhead: ceiling, not floor
+      if (deck > best) best = deck
+    }
+    return best
+  }
+}
+
 /** Quad strip between two centreline samples, subdivided across the width. */
 function ribbon(
   b: MeshBuilder, terrain: Terrain,
