@@ -178,6 +178,10 @@ function runCycle(type, seat) {
     }
   }
   best.closed = Math.abs(car.doorsOpen[doors]) < 1e-6
+  // The sequence must actually FINISH: an exit that never leaves 'shutOut'
+  // leaves the player frozen with a hand on the door.
+  best.exited = cars.entry.phase === 'idle'
+
   return best
 }
 
@@ -211,10 +215,10 @@ console.log('\n2. the hand reaches the REAL handle, outside and inside')
       const worst = Math.max(r.openOut, r.pullIn, r.closeIn, r.shutOut)
       check(
         `${type} seat ${seat} — hand lands on the door handle in all four beats`,
-        r.ready && r.closed && worst < TOL,
+        r.ready && r.closed && r.exited && worst < TOL,
         `outside pull ${fmt(r.openOut)} · inside open ${fmt(r.pullIn)} · ` +
         `inside shut ${fmt(r.closeIn)} · outside shut ${fmt(r.shutOut)} m · ` +
-        `body ${(r.reach * 100).toFixed(0)}% to the door skin`,
+        `body ${(r.reach * 100).toFixed(0)}% to the door skin · exited ${r.exited}`,
       )
       check(`${type} seat ${seat} — body stays inside the cabin (no clipping through the door)`,
         r.reach < 0.97, `max lateral reach ${(r.reach * 100).toFixed(0)}% of the skin`)

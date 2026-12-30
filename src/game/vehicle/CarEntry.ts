@@ -222,6 +222,7 @@ export class CarEntry {
         // The hand finds the inner handle and pulls the door shut with it.
         this.doorBeat(ctx, def, seat, doorIdx, S.doorClose, true)
         if (this.t >= S.doorReach + S.doorClose) {
+          if (doorIdx !== null) car.setDoor(doorIdx, 0) // land exactly shut
           this.onDoor?.(car, seat, 'shut')
           // Passengers are done — only the driver works the key. Either way
           // the hand lets go over the release tween (enter/becomeReady), never
@@ -301,20 +302,24 @@ export class CarEntry {
       case 'shutOut': {
         this.pose.blend = 0
         this.pose.tuck = 0
-        // Standing outside: one hand reaches back and pushes the door shut.
-        this.doorBeat(ctx, def, seat, doorIdx, S.doorClose, true)
-        char.animateSeat(dt, this.pose, def)
-        if (this.t >= S.doorReach + S.doorClose) {
+        if (this.t < S.doorReach + S.doorClose) {
+          // Standing outside: one hand reaches back and pushes the door shut.
+          this.doorBeat(ctx, def, seat, doorIdx, S.doorClose, true)
+        } else {
           // The hand is still on the door: let the release tween finish
           // before the sequence ends, so the arm settles instead of cutting.
+          // (The beat must stop here — calling it again would re-arm the
+          // strength and the release would never complete.)
           this.doorFading = true
-          if (this.doorStrength <= 0.0005) {
-            const c = this.ctx?.car ?? null
-            this.onDoor?.(car, seat, 'shut')
-            this.phase = 'idle'
-            this.ctx = null
-            if (c) this.onExited?.(c)
-          }
+        }
+        char.animateSeat(dt, this.pose, def)
+        if (this.doorStrength <= 0.0005 && this.t >= S.doorReach + S.doorClose) {
+          const c = this.ctx?.car ?? null
+          if (doorIdx !== null) car.setDoor(doorIdx, 0) // land exactly shut
+          this.onDoor?.(car, seat, 'shut')
+          this.phase = 'idle'
+          this.ctx = null
+          if (c) this.onExited?.(c)
         }
         break
       }
