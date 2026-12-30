@@ -741,6 +741,12 @@ export const CONFIG = {
     bannerSeconds: 3.2, // big centre announcement dwell time
     subtitleSeconds: 4.6, // bottom subtitle dwell time
   },
+  // The pause menu: the live game keeps running behind it, slowed right down
+  // (and the overlay drains it to black-and-white with a yellow wash), so the
+  // backdrop is a moving picture — GTA V, not a frozen frame.
+  pause: {
+    slowmo: 0.12, // world time scale while the menu is open
+  },
   // The death sequence (hud/DeathScreen.ts). All times are REAL seconds — the
   // slow motion scales the world's clock, never this timeline.
   death: {

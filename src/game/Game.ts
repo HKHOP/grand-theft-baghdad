@@ -309,6 +309,8 @@ export function createGame(
   // Death sequence: the score is slowed, the screen goes to the death screen.
   const deathScreen = new DeathScreen(container)
   let timeScale = 1
+  /** 0…1 pause slow-motion envelope (like the death screen's). */
+  let pauseSlow = 0
   let pauseOpenedAt = 0
   let wasInCar = false
 
@@ -906,7 +908,14 @@ export function createGame(
    */
   function pump() {
     const now = performance.now()
-    if (disposed || (paused && autoPauseOnFocusLoss)) { lastSimNow = now; simAcc = 0; return }
+    // The pause menu no longer freezes the world: it runs on in slow motion
+    // behind the menu (timeScale, set in tick), so there is always a live
+    // picture behind it. Only a hidden solo tab stops the clock outright.
+    if (disposed || (paused && autoPauseOnFocusLoss && document.hidden)) {
+      lastSimNow = now
+      simAcc = 0
+      return
+    }
     let elapsed = (now - lastSimNow) / 1000
     lastSimNow = now
     if (elapsed > 1) elapsed = 1
@@ -934,13 +943,17 @@ export function createGame(
     // --- death sequence (real time, so the pacing ignores the slow motion) --
     deathScreen.update(realDt)
     if (deathScreen.takeRespawnPulse()) respawn() // respawn while fully black
-    timeScale = 1 + (CONFIG.death.slowmo - 1) * deathScreen.slowmo
+    // Slow motion: the death screen and the pause menu both slow the world.
+    // Pause eases in/out so opening and closing the menu does not snap.
+    const wantPause = paused ? 1 : 0
+    pauseSlow += (wantPause - pauseSlow) * (1 - Math.exp(-realDt * (wantPause > pauseSlow ? 14 : 8)))
+    if (pauseSlow < 0.002) pauseSlow = 0
+    const slowDeath = 1 + (CONFIG.death.slowmo - 1) * deathScreen.slowmo
+    const slowPause = 1 + (CONFIG.pause.slowmo - 1) * pauseSlow
+    timeScale = Math.min(slowDeath, slowPause)
     // Death camera: pull back onto the body and drift slowly round it.
     cam.deathPull = deathScreen.cameraPull
     if (deathScreen.cameraPull > 0.001) cam.yaw += CONFIG.death.cameraDrift * realDt
-    // Solo pause freezes the frame too (the blurred pause backdrop shows the
-    // last frame). Online the world keeps running behind the pause overlay.
-    if (paused && autoPauseOnFocusLoss) return
 
     const peerFocus: Array<{ x: number; z: number }> = []
     for (const p of peers.values()) {
