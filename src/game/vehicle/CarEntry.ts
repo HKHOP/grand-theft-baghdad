@@ -70,6 +70,8 @@ export class CarEntry {
   onExited: ((car: Car) => void) | null = null
   /** Fired when the engine catches (for sound / HUD). */
   onEngineStart: ((car: Car) => void) | null = null
+  /** Fired when a door starts swinging ('open') and when it lands ('shut'). */
+  onDoor: ((car: Car, seat: number, phase: 'open' | 'shut') => void) | null = null
 
   get active() { return this.phase !== 'idle' }
   /** True once the script owns the character (physics must not run). */
@@ -104,6 +106,7 @@ export class CarEntry {
     c.scripted = true // no world-collision shoves while a car owns the body
     c.flying = false
     c.swimming = false
+    this.onDoor?.(ctx.car, ctx.seat, 'open')
   }
 
   startExit(ctx: EntryCtx) {
@@ -113,6 +116,7 @@ export class CarEntry {
     this.phase = 'openOut'
     this.t = 0
     this.pose = { blend: 1, tuck: 0, reach: 0, twist: 0, steer: 0, lean: 0.06, driver: sd.driver === true }
+    this.onDoor?.(ctx.car, ctx.seat, 'open')
   }
 
   /** Abort mid-sequence (e.g. the game is being torn down). */
@@ -192,6 +196,7 @@ export class CarEntry {
       case 'close': {
         if (doorIdx !== null) car.setDoor(doorIdx, 1 - ease(clamp01(this.t / S.doorClose)))
         if (this.t >= S.doorClose) {
+          this.onDoor?.(car, seat, 'shut')
           // Passengers are done — only the driver works the key.
           if (isDriver) { this.enter('reach') } else { this.becomeReady() }
         }
@@ -272,6 +277,7 @@ export class CarEntry {
         char.animateSeat(dt, this.pose, def)
         if (this.t >= S.doorClose) {
           const c = this.ctx?.car ?? null
+          this.onDoor?.(car, seat, 'shut')
           this.phase = 'idle'
           this.ctx = null
           if (c) this.onExited?.(c)

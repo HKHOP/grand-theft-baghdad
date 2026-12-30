@@ -26,6 +26,8 @@ export interface InputState {
   interactQueued: boolean
   /** Ragdoll test (R): throw the body into a ragdoll. Edge-triggered. */
   ragdollQueued: boolean
+  /** Car horn held (H / pad X / touch HORN). */
+  hornHeld: boolean
 }
 
 type PointerLockCapable = HTMLElement & {
@@ -34,9 +36,9 @@ type PointerLockCapable = HTMLElement & {
 }
 
 export class InputManager {
-  state: InputState = { moveX: 0, moveZ: 0, run: false, jumpQueued: false, jumpHeld: false, descend: false, flyQueued: false, interactQueued: false, ragdollQueued: false }
+  state: InputState = { moveX: 0, moveZ: 0, run: false, jumpQueued: false, jumpHeld: false, descend: false, flyQueued: false, interactQueued: false, ragdollQueued: false, hornHeld: false }
   /** Virtual axes written by TouchControls; merged every frame. */
-  touch = { x: 0, y: 0, run: false, jumpQueued: false, jumpHeld: false, interactQueued: false }
+  touch = { x: 0, y: 0, run: false, jumpQueued: false, jumpHeld: false, interactQueued: false, hornHeld: false }
   /** Accumulated camera look (pixels), consumed once per frame. */
   cameraDrag = { x: 0, y: 0 }
   cameraZoom = 0
@@ -190,6 +192,8 @@ export class InputManager {
       this.pauseQueued = false
       this.state.interactQueued = false
       this.touch.interactQueued = false
+      this.state.hornHeld = false
+      this.touch.hornHeld = false
     } else {
       // Assume Start is still held from the pause menu so the same press
       // cannot immediately re-open the pause menu on the next frame.
@@ -234,6 +238,8 @@ export class InputManager {
     if (this.touch.jumpQueued) { this.state.jumpQueued = true; this.touch.jumpQueued = false }
     if (this.touch.interactQueued) { this.state.interactQueued = true; this.touch.interactQueued = false }
     this.state.jumpHeld = k.has('Space') || this.touch.jumpHeld || !!gp?.buttons[0]?.pressed
+    // Horn: H (keyboard), X / Square on the pad, or the touch HORN button.
+    this.state.hornHeld = k.has('KeyH') || this.touch.hornHeld || !!gp?.buttons[2]?.pressed
     this.state.descend = k.has('KeyC') || k.has('ControlLeft') || k.has('ControlRight')
     if (this.cameraDrag.x || this.cameraDrag.y) {
       applyCamera(this.cameraDrag.x, this.cameraDrag.y)

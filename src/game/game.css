@@ -307,6 +307,14 @@
   display: none; padding: 0 calc(6 * var(--ts)); line-height: 1.05;
 }
 .tbtn-enter.show { display: block; }
+/* Horn: only visible while driving. */
+.tbtn-horn {
+  width: calc(64 * var(--ts)); height: calc(64 * var(--ts)); font-size: calc(11 * var(--ts));
+  background: rgba(255, 180, 77, 0.28); border-color: rgba(255, 196, 107, 0.80);
+  display: none;
+}
+.touch-controls.is-driving .tbtn-horn { display: block; }
+.tbtn-horn.active { background: rgba(255, 180, 77, 0.90); color: #241304; text-shadow: none; }
 
 /* ---------- Vehicle interaction prompt + engine/start readout ---------- */
 .veh-prompt {

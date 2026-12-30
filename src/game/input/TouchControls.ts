@@ -11,6 +11,7 @@ export class TouchControls {
   private knob: HTMLDivElement
   private runBtn: HTMLButtonElement
   private enterBtn: HTMLButtonElement
+  private hornBtn: HTMLButtonElement
   private joyId: number | null = null
 
   constructor(container: HTMLElement, private input: InputManager) {
@@ -20,6 +21,7 @@ export class TouchControls {
       <div class="joy-base"><div class="joy-knob"></div></div>
       <div class="touch-btns">
         <button class="tbtn tbtn-enter" aria-label="Enter vehicle">IN</button>
+        <button class="tbtn tbtn-horn" aria-label="Horn">HORN</button>
         <button class="tbtn tbtn-run" aria-label="Run">RUN</button>
         <button class="tbtn tbtn-jump" aria-label="Jump">JUMP</button>
       </div>`
@@ -74,6 +76,18 @@ export class TouchControls {
     on(jumpBtn, 'pointercancel', endJump)
     on(jumpBtn, 'pointerleave', endJump)
 
+    // Horn (while driving): held like the keyboard H / pad X.
+    this.hornBtn = this.root.querySelector('.tbtn-horn') as HTMLButtonElement
+    on(this.hornBtn, 'pointerdown', (e) => {
+      e.preventDefault()
+      this.input.touch.hornHeld = true
+      this.hornBtn.classList.add('active')
+    })
+    const endHorn = () => { this.input.touch.hornHeld = false; this.hornBtn.classList.remove('active') }
+    on(this.hornBtn, 'pointerup', endHorn)
+    on(this.hornBtn, 'pointercancel', endHorn)
+    on(this.hornBtn, 'pointerleave', endHorn)
+
     // Context action (get in / out of a car) — the same edge the desktop F
     // and the pad's Y raise, so all three devices share one code path.
     this.enterBtn = this.root.querySelector('.tbtn-enter') as HTMLButtonElement
@@ -105,9 +119,18 @@ export class TouchControls {
     this.enterBtn.classList.add('show')
   }
 
+  /** Show the HORN button only while actually driving. */
+  setDriving(on: boolean) {
+    this.root.classList.toggle('is-driving', on)
+    if (!on) {
+      this.input.touch.hornHeld = false
+      this.hornBtn.classList.remove('active')
+    }
+  }
+
   /** Hide and release controls while paused / for disposal. */
   setEnabled(on: boolean) {
-    if (!on) {
+    if (!on) { this.input.touch.hornHeld = false
       this.joyId = null
       this.input.touch.x = 0; this.input.touch.y = 0
       this.input.touch.run = false; this.input.touch.jumpHeld = false; this.input.touch.jumpQueued = false

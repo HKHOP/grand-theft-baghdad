@@ -17,6 +17,7 @@ import { Multiplayer } from './multiplayer/Multiplayer'
 import { colorForId, makeRoomCode, type RemoteInput } from './multiplayer/protocol'
 import { Hud, type HudPeerBlip } from './hud/Hud'
 import { createSfx } from './audio/Sfx'
+import { CarAudio } from './audio/CarAudio'
 import { PauseMenu, type PauseFrame } from './hud/PauseMenu'
 import { zoneNameAt } from './world/zones'
 import { Cars } from './vehicle/Cars'
@@ -167,6 +168,9 @@ export function createGame(
   local.onFootstep = (speed) =>
     sfx.footstep(world.surfaceAt(local.position.x, local.position.z), speed,
       local.position.x, local.position.y, local.position.z)
+  // Car audio: engines, ignition, doors, horn, glass — all panned at the car.
+  const carAudio = new CarAudio(sfx)
+  carAudio.attach(cars)
 
   const peers = new Map<string, PeerState>() // host: simulated here · client: remote puppets
   let spawnIndex = 0
@@ -493,6 +497,8 @@ export function createGame(
 
   /** One fixed simulation step: input → movement → authority → network. */
   function simulate(dt: number) {
+    // Horn: held button → looping horn at the car we are driving.
+    carAudio.horn(cars.isDriving ? cars.driving : null, input.state.hornHeld)
     // Camera drag drives the shoulder camera on foot and the chase camera in
     // a car — same gesture, whichever view is live.
     const inVehicleView = cars.inVehicle
@@ -730,6 +736,10 @@ export function createGame(
     else cam.update(camera, local.position, dt, snapCam)
     snapCam = false
 
+    // Car audio follows the cars every render frame (smooth panning).
+    carAudio.update(dt, cars)
+    touch?.setDriving(cars.isDriving)
+
     // Vehicle prompt: only when there is something to get into / out of.
     const candCar = cars.candidate ? cars.list[cars.candidate.car] : null
     const candSeat = cars.candidate ? candCar?.rig.def.seats[cars.candidate.seat] : null
@@ -791,6 +801,7 @@ export function createGame(
       hud.dispose()
       mp?.destroy()
       local.onFootstep = null
+      carAudio.dispose()
       sfx.dispose()
       cars.dispose(scene)
       local.dispose(scene)

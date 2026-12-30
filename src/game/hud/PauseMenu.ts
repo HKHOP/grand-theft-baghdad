@@ -686,6 +686,8 @@ export class PauseMenu {
             ['Jump / Mantle', 'Space · A · JUMP (hold near a ledge)'],
             ['Camera', 'Click the view to lock mouse · move mouse · drag on touch · right stick'],
             ['Zoom', 'Mouse wheel'],
+            ['Car', 'F / pad Y / touch IN to get in or out —— W A S D drives'],
+            ['Horn', 'H · pad X / Square · touch HORN (while driving)'],
             ['Pause menu', 'Esc · Menu button · Start on gamepad'],
             ['Settings', 'Graphics quality & camera sensitivity (in this menu)'],
           ]),

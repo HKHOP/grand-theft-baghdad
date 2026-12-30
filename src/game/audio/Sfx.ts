@@ -33,10 +33,40 @@ const STEP_REF_DISTANCE = 2
 const STEP_MAX_DISTANCE = 45
 const STEP_ROLLOFF = 1.5
 
+/** Where a world sound sits and how it falls off. */
+export interface SpatialOpts {
+  /** Linear gain on top of the master (the bank's make-up gain). */
+  gain?: number
+  /** Playback rate (pitch). */
+  rate?: number
+  /** Full volume inside this radius (m). */
+  ref?: number
+  /** Inaudible past this distance (m). */
+  max?: number
+  /** Inverse-distance rolloff (1 = physical, higher = tighter). */
+  rolloff?: number
+}
+
+/** A sound that keeps playing in the world and can be moved (car engine). */
+export interface SpatialVoice {
+  /** Move it / retune it. `rate` and `gain` are optional (unchanged if omitted). */
+  set: (x: number, y: number, z: number, rate?: number, gain?: number) => void
+  /** Fade out and free the nodes after `fade` seconds. */
+  stop: (fade?: number) => void
+}
+
 export interface Sfx {
   /** Create/resume the audio graph. Call from the Play gesture. */
   start: () => void
   setPaused: (paused: boolean) => void
+  /** Decode a set of sound URLs ahead of time (no-op when already cached). */
+  preload: (urls: readonly string[]) => void
+  /** One-shot sound placed in the world (HRTF panner at x/y/z). */
+  playAt: (url: string, x: number, y: number, z: number, opts?: SpatialOpts) => void
+  /** One-shot from a set picked at random (engine start takes). */
+  playOneOf: (urls: readonly string[], x: number, y: number, z: number, opts?: SpatialOpts) => void
+  /** Looping world sound (car engine idle, horn held). */
+  loopAt: (url: string, x: number, y: number, z: number, opts?: SpatialOpts, fadeIn?: number) => SpatialVoice | null
   /** Move the listener to the camera (position + look direction + up). */
   setListener: (
     px: number, py: number, pz: number,
@@ -131,6 +161,38 @@ export function createSfx(): Sfx {
     return job
   }
 
+  /** HRTF panner in the world, with the distance model set up. */
+  function pannerFor(
+    c: AudioContext, x: number, y: number, z: number,
+    ref = 3, max = 90, rolloff = 1.2,
+  ): PannerNode {
+    const p = c.createPanner()
+    p.panningModel = 'HRTF'
+    p.distanceModel = 'inverse'
+    p.refDistance = ref
+    p.maxDistance = max
+    p.rolloffFactor = rolloff
+    if (p.positionX) {
+      p.positionX.value = x
+      p.positionY.value = y
+      p.positionZ.value = z
+    } else {
+      p.setPosition(x, y, z)
+    }
+    return p
+  }
+
+  function movePanner(p: PannerNode, c: AudioContext, x: number, y: number, z: number) {
+    const t = c.currentTime
+    if (p.positionX) {
+      p.positionX.setTargetAtTime(x, t, 0.03)
+      p.positionY.setTargetAtTime(y, t, 0.03)
+      p.positionZ.setTargetAtTime(z, t, 0.03)
+    } else {
+      p.setPosition(x, y, z)
+    }
+  }
+
   function ambienceTarget(): number {
     if (!ambienceWanted || paused) return 0
     return AMBIENCE_LEVEL
@@ -163,6 +225,18 @@ export function createSfx(): Sfx {
     applyAmbienceGain()
   }
 
+  /** Master level: the user slider, ducked while the pause menu is open. */
+  function applyMasterGain() {
+    const c = ctx
+    const m = master
+    if (!c || !m) return
+    const target = userVolume() * (paused ? PAUSE_DUCK : 1)
+    const now = c.currentTime
+    m.gain.cancelScheduledValues(now)
+    m.gain.setValueAtTime(Math.max(1e-4, m.gain.value), now)
+    m.gain.linearRampToValueAtTime(target, now + 0.18)
+  }
+
   return {
     start() {
       if (disposed) return
@@ -178,6 +252,84 @@ export function createSfx(): Sfx {
       if (paused === p) return
       paused = p
       applyAmbienceGain()
+      applyMasterGain()
+    },
+
+    preload(urls) {
+      for (const u of urls) void loadBuffer(u)
+    },
+
+    playAt(url, x, y, z, opts = {}) {
+      const c = ctx
+      if (!c || disposed || !master || c.state !== 'running') return
+      const buf = buffers.get(url)
+      if (!buf) return
+      const rate = opts.rate ?? 1
+      const level = opts.gain ?? 1
+      const dur = buf.duration / rate
+      if (dur <= 0.02) return
+      const t = c.currentTime
+      const src = c.createBufferSource()
+      src.buffer = buf
+      src.playbackRate.value = rate
+      const g = c.createGain()
+      g.gain.setValueAtTime(0, t)
+      g.gain.linearRampToValueAtTime(level, t + 0.005)
+      g.gain.setValueAtTime(level, t + Math.max(0.01, dur - 0.03))
+      g.gain.linearRampToValueAtTime(0, t + dur)
+      const p = pannerFor(c, x, y, z, opts.ref ?? 3, opts.max ?? 90, opts.rolloff ?? 1.2)
+      src.connect(g).connect(p).connect(master)
+      src.start(t)
+    },
+
+    playOneOf(urls, x, y, z, opts = {}) {
+      if (!urls.length) return
+      this.playAt(urls[(Math.random() * urls.length) | 0], x, y, z, opts)
+    },
+
+    loopAt(url, x, y, z, opts = {}, fadeIn = 0.25) {
+      const c = ctx
+      if (!c || disposed || !master || c.state !== 'running') return null
+      const buf = buffers.get(url)
+      if (!buf) return null
+      const rate = opts.rate ?? 1
+      const level = opts.gain ?? 1
+      const src = c.createBufferSource()
+      src.buffer = buf
+      src.loop = true
+      src.playbackRate.value = rate
+      const g = c.createGain()
+      g.gain.value = 0
+      const p = pannerFor(c, x, y, z, opts.ref ?? 4, opts.max ?? 110, opts.rolloff ?? 1.1)
+      src.connect(g).connect(p).connect(master)
+      const t = c.currentTime
+      g.gain.setValueAtTime(0, t)
+      g.gain.linearRampToValueAtTime(level, t + fadeIn)
+      src.start(t)
+      let stopped = false
+      return {
+        set(nx, ny, nz, nrate, ngain) {
+          if (stopped) return
+          movePanner(p, c, nx, ny, nz)
+          if (nrate !== undefined) src.playbackRate.setTargetAtTime(nrate, c.currentTime, 0.05)
+          if (ngain !== undefined) {
+            g.gain.setTargetAtTime(Math.max(0, ngain), c.currentTime, 0.08)
+          }
+        },
+        stop(fade = 0.2) {
+          if (stopped) return
+          stopped = true
+          const now = c.currentTime
+          g.gain.cancelScheduledValues(now)
+          g.gain.setValueAtTime(Math.max(1e-4, g.gain.value), now)
+          g.gain.linearRampToValueAtTime(0, now + fade)
+          try {
+            src.stop(now + fade + 0.02)
+          } catch {
+            /* already stopped */
+          }
+        },
+      }
     },
 
     setListener(px, py, pz, fx, fy, fz, ux, uy, uz) {
@@ -231,19 +383,7 @@ export function createSfx(): Sfx {
       g.gain.linearRampToValueAtTime(0, t + playable / src.playbackRate.value)
 
       // Put the step where the foot actually landed, relative to the camera.
-      const panner = c.createPanner()
-      panner.panningModel = 'HRTF'
-      panner.distanceModel = 'inverse'
-      panner.refDistance = STEP_REF_DISTANCE
-      panner.maxDistance = STEP_MAX_DISTANCE
-      panner.rolloffFactor = STEP_ROLLOFF
-      if (panner.positionX) {
-        panner.positionX.value = x
-        panner.positionY.value = y
-        panner.positionZ.value = z
-      } else {
-        panner.setPosition(x, y, z)
-      }
+      const panner = pannerFor(c, x, y, z, STEP_REF_DISTANCE, STEP_MAX_DISTANCE, STEP_ROLLOFF)
 
       src.connect(g).connect(panner).connect(master)
       // Third argument stops the source at the end of this one step.
