@@ -69,8 +69,15 @@ function mockRig(type) {
   const seats = def.seats.map(() => new THREE.Group())
   doors.forEach((d) => tilt.add(d))
   seats.forEach((s) => tilt.add(s))
+  const wheels = [0, 1, 2, 3].map((i) => {
+    const pivot = new THREE.Group()
+    const spin = new THREE.Group()
+    pivot.add(spin)
+    tilt.add(pivot)
+    return { pivot, spin, front: i < 2, rest: 0.3 }
+  })
   return {
-    root, tilt, doors, steer: new THREE.Group(), seats, wheels: [],
+    root, tilt, doors, steer: new THREE.Group(), seats, wheels,
     gripL: new THREE.Vector3(), gripR: new THREE.Vector3(), starter: new THREE.Vector3(),
     lights: { brake: [], head: [] },
     def, dispose() {},
@@ -334,6 +341,168 @@ console.log('\n4. client car pose interpolation between snapshots')
   for (let i = 0; i < 4; i++) client.cars.step(DT, local, { moveX: 0, moveZ: 0, handbrake: false, run: false })
   check('car reaches the snapshot pose at the end of the window',
     Math.abs(client.car.z - 0.5) < 0.01, `z=${fmt(client.car.z, 3)}`)
+}
+
+// =========================================================================
+console.log('\n5. client car animations mirror the host')
+// =========================================================================
+{
+  const host = makeWorld()
+  const client = makeWorld()
+  client.cars.remote = true
+  const local = mkChar()
+  local.spawn(80, 80, 0)
+  const hostLocal = mkChar()
+  hostLocal.spawn(80, 80, 0)
+  host.car.engineOn = true
+
+  // Host drives with steering; stream 20 Hz snapshots to the client at 60 Hz.
+  const keys = { moveX: 0.45, moveZ: 1, handbrake: false, run: false }
+  for (let i = 0; i < 150; i++) {
+    host.car.step(DT, { throttle: 1, steer: 0.45, handbrake: false }, [], flat, () => 'asphalt', null)
+    if (i % 3 === 0) client.cars.applyNet(host.cars.netState())
+    client.cars.step(DT, local, keys)
+  }
+  // Wheel spin: client tyres roll at the host's rate (phase lags by <=1 snapshot).
+  const hostSpin = host.car.p.wheelStates[2].spinAngle
+  const clientSpin = client.car.p.wheelStates[2].spinAngle
+  const hostRate = host.car.p.wheelStates[2].spin
+  const clientRate = client.car.p.wheelStates[2].spin
+  const expectedLag = Math.abs(hostRate) / CONFIG.network.snapshotRate
+  check('client wheels roll at the host spin rate',
+    Math.abs(clientSpin) > 20 && Math.abs(clientRate - hostRate) < 0.5 &&
+    Math.abs(hostSpin - clientSpin) <= expectedLag + 0.5,
+    `host ${fmt(hostSpin, 1)} rad @ ${fmt(hostRate, 1)}/s, client ${fmt(clientSpin, 1)} rad @ ${fmt(clientRate, 1)}/s`)
+  check('client wheel meshes rotate (not frozen at 0)',
+    Math.abs(client.car.rig.wheels[2].spin.rotation.x) > 0.5,
+    `rot.x ${fmt(client.car.rig.wheels[2].spin.rotation.x, 2)}`)
+
+  // Steering: front wheel yaw + steering wheel follow the host (smoothed).
+  const steerGap = Math.abs(client.car.steerAngle - host.car.steerAngle)
+  const wheelSteerGap = Math.abs(client.car.rig.wheels[0].pivot.rotation.y - host.car.steerAngle)
+  const rimGap = Math.abs(client.car.rig.steer.rotation.z + host.car.steerAngle * CONFIG.car.steerWheelGain)
+  check('client front wheels + steering rim follow the host steer angle',
+    steerGap < 0.06 && wheelSteerGap < 0.06 && rimGap < 0.06,
+    `steer gap ${fmt(steerGap, 3)} rad, wheel ${fmt(wheelSteerGap, 3)}, rim ${fmt(rimGap, 3)}`)
+
+  // Suspension travel and wheel contact patches (skid marks / tyre audio).
+  let maxSuspGap = 0
+  for (let i = 0; i < 4; i++) {
+    maxSuspGap = Math.max(maxSuspGap,
+      Math.abs(client.car.suspensionTravel[i] - host.car.suspensionTravel[i]))
+  }
+  check('client suspension travel follows the host',
+    maxSuspGap < 0.02, `max gap ${fmt(maxSuspGap * 1000, 1)} mm`)
+  const cw = client.car.p.wheelStates
+  check('client wheel contact patches are populated for skid marks/audio',
+    cw.every((w) => w.contact) && Math.hypot(cw[0].wx - client.car.x, cw[0].wz - client.car.z) > 0.2 &&
+    client.car.p.surface === 'asphalt',
+    `contact ${cw.map((w) => w.contact ? 1 : 0).join('')}, surface ${client.car.p.surface}`)
+
+  // Door + landing squash sync.
+  host.car.setDoor(0, 0.8)
+  host.car['landSquash'] = 1
+  client.cars.applyNet(host.cars.netState())
+  for (let i = 0; i < 8; i++) client.cars.step(DT, local, keys)
+  check('client door opening follows the host',
+    Math.abs(client.car.doorsOpen[0] - host.car.doorsOpen[0]) < 0.02 &&
+    Math.abs(client.car.rig.doors[0].rotation.y
+      - host.car.rig.def.doors[0].open * host.car.doorsOpen[0]) < 0.02,
+    `client door ${fmt(client.car.doorsOpen[0], 3)} vs host ${fmt(host.car.doorsOpen[0], 3)}`)
+  check('client landing squash dips the body like the host',
+    client.car.squash > 0.5 && client.car.rig.tilt.position.y < -0.02,
+    `squash ${fmt(client.car.squash, 2)}, tilt.y ${fmt(client.car.rig.tilt.position.y, 3)}`)
+}
+
+// =========================================================================
+console.log('\n6. scripted car-entry rig streams with world orientation')
+// =========================================================================
+{
+  const hostChar = mkChar()
+  const anchor = new THREE.Group()
+  anchor.rotation.y = 0.9
+  anchor.position.set(5, 0, -3)
+  anchor.add(hostChar.group)
+  hostChar.group.position.set(0.3, 0.4, -0.2)
+  hostChar.group.rotation.y = 0.35
+  hostChar.netScriptedRig = true
+  const pose = hostChar.pose()
+  check('scripted (non-ragdoll) pose carries a full rig',
+    Array.isArray(pose.rag) && pose.rag.length === 63, pose.rag ? `${pose.rag.length} numbers` : 'missing')
+
+  const puppet = mkChar()
+  puppet.spawn(0, 0, 0)
+  puppet.setNetworkPose(pose)
+  puppet.updateRemote(DT)
+  const wp = new THREE.Vector3()
+  hostChar.group.getWorldPosition(wp)
+  const wq = new THREE.Quaternion()
+  hostChar.group.getWorldQuaternion(wq)
+  const rootErr = puppet.position.distanceTo(wp)
+  const qErr = Math.abs(puppet.group.quaternion.x - wq.x) + Math.abs(puppet.group.quaternion.y - wq.y)
+    + Math.abs(puppet.group.quaternion.z - wq.z) + Math.abs(puppet.group.quaternion.w - wq.w)
+  check('parented scripted rig keeps its world position + orientation on the client',
+    rootErr < 2e-4 && qErr < 2e-4,
+    `root ${fmt(rootErr * 1000, 2)} mm, quat ${fmt(qErr * 1000, 2)}e-3`)
+}
+
+// =========================================================================
+console.log('\n7. F2 flight works + streams its pose in multiplayer')
+// =========================================================================
+{
+  const hostChar = mkChar()
+  hostChar.spawn(0, 0, 0)
+  hostChar.flying = true
+  hostChar.velocity.y = Math.max(hostChar.velocity.y, 0)
+  for (let i = 0; i < 60; i++) {
+    hostChar.step(DT, vec.set(0, 0, 1), false, false, true, false) // forward + ascend
+  }
+  check('flying climbs with jump held and moves forward',
+    hostChar.position.y > 3 && hostChar.position.z > 3 && !hostChar.grounded,
+    `y ${fmt(hostChar.position.y, 2)} m, z ${fmt(hostChar.position.z, 2)} m`)
+  const pose = hostChar.pose()
+  check('flight pose carries the flying flag + vertical velocity',
+    pose.flying === true && Math.abs((pose.vy ?? 0) - hostChar.velocity.y) < 1e-6,
+    `flying=${pose.flying}, vy ${fmt(pose.vy ?? 0, 2)}`)
+
+  // Remote puppet: gets the flying flag and plays the flight animation.
+  const puppet = mkChar()
+  puppet.spawn(0, 0, 0)
+  for (let i = 0; i < 60; i++) {
+    hostChar.step(DT, vec.set(0, 0, 1), false, false, true, false)
+    if (i % 3 === 0) puppet.setNetworkPose(hostChar.pose()) // 20 Hz snapshots
+    puppet.updateRemote(DT)
+  }
+  check('remote puppet mirrors flight position + flag',
+    puppet.flying === true && Math.abs(puppet.position.y - hostChar.position.y) < 0.5,
+    `puppet y ${fmt(puppet.position.y, 2)} vs host ${fmt(hostChar.position.y, 2)}, flying=${puppet.flying}`)
+  const flyBlend = puppet['flyBlend']
+  check('remote puppet blends into the flight animation (wings out)',
+    flyBlend > 0.8 && puppet.rig.armL.rotation.z < -0.5,
+    `flyBlend ${fmt(flyBlend, 2)}, armL.z ${fmt(puppet.rig.armL.rotation.z, 2)}`)
+
+  // Descend works (C / Ctrl while flying).
+  const yBefore = hostChar.position.y
+  for (let i = 0; i < 90; i++) {
+    hostChar.step(DT, vec.set(0, 0, 0), false, false, false, true)
+  }
+  check('flying descends with the descend input',
+    hostChar.position.y < yBefore - 2,
+    `y ${fmt(yBefore, 2)} → ${fmt(hostChar.position.y, 2)} m`)
+
+  // Leaving flight blends the flight pose back out (land safely first so
+  // the high-fall ragdoll doesn't take over the test character).
+  hostChar.flying = false
+  hostChar.position.set(0, 0, 0)
+  hostChar.velocity.set(0, 0, 0)
+  for (let i = 0; i < 60; i++) hostChar.step(DT, vec.set(0, 0, 0), false, false, false, false)
+  puppet.setNetworkPose(hostChar.pose())
+  puppet.updateRemote(DT)
+  check('flight flag clears on remote when the host stops flying',
+    puppet.flying === false)
+  for (let i = 0; i < 60; i++) puppet.updateRemote(DT)
+  check('remote flight animation blends back out',
+    puppet['flyBlend'] < 0.05, `flyBlend ${fmt(puppet['flyBlend'], 3)}`)
 }
 
 console.log(failures === 0 ? '\nALL MULTIPLAYER CHECKS PASSED' : `\n${failures} MULTIPLAYER CHECK(S) FAILED`)

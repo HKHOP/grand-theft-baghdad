@@ -19,6 +19,16 @@ export interface CarNet {
   /** Current gear (0 = reverse) and engine rpm fraction 0…1. */
   gear: number
   rpm: number
+  /** Per-wheel spin rate (rad/s) so client tyres roll at the host's speed. */
+  spin: number[]
+  /** Per-wheel suspension travel (m) for the rig bounce. */
+  susp: number[]
+  /** Per-wheel skid 0…1 (skid marks / tyre screech). */
+  skid: number[]
+  /** Visual landing squash 0…1 (suspension dip). */
+  squash: number
+  /** True while all wheels are off the ground. */
+  airborne: boolean
   /** Player id in each seat, '' when that seat is free. */
   seats: string[]
 }
@@ -31,7 +41,10 @@ export type ClientToHost =
       /** Edge-triggered interact request (get in / get out). */
       interact?: boolean
       /** Edge-triggered ragdoll toggle (R key while on foot). */
-      ragdoll?: boolean }
+      ragdoll?: boolean
+      /** F2 flight state + descend (C/Ctrl) — host simulates flight for clients. */
+      flying?: boolean
+      descend?: boolean }
 
 export type HostToClient =
   | { t: 'welcome'; yourId: string }
@@ -50,6 +63,8 @@ export interface RemoteInput {
   drive?: { throttle: number; steer: number; handbrake: boolean }
   interact?: boolean
   ragdoll?: boolean
+  flying?: boolean
+  descend?: boolean
 }
 
 const SHIRT_COLORS = [0x2e7d6b, 0xb5522f, 0x35548f, 0x8f355f, 0x7a8a2a, 0xd98a2b, 0x5f8f9e, 0xa03a2a]

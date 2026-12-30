@@ -100,6 +100,8 @@ export class Multiplayer {
           drive: msg.drive,
           interact: msg.interact,
           ragdoll: msg.ragdoll,
+          flying: msg.flying,
+          descend: msg.descend,
         })
       }
     })

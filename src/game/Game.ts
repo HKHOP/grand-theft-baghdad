@@ -671,7 +671,14 @@ export function createGame(
         }
         cameraRelativeWish(p.input.moveX, p.input.moveZ, p.input.camYaw, wish)
         p.char.setCameraLook(p.input.camYaw, p.input.camPitch)
-        p.char.step(dt, wish, p.input.run, p.input.jump, p.input.jumpHeld)
+        // Mirror the client's F2 flight state (host owns the simulation).
+        if (p.input.flying !== undefined && !p.char.ragdolling && !p.char.gettingUp) {
+          if (p.char.flying !== p.input.flying) {
+            p.char.flying = p.input.flying
+            if (p.char.flying) p.char.velocity.y = Math.max(p.char.velocity.y, 0)
+          }
+        }
+        p.char.step(dt, wish, p.input.run, p.input.jump, p.input.jumpHeld, p.input.descend === true)
         p.input.jump = false // edge-triggered: consume once
       }
       // A moving car shoves remote players out of its way too.
@@ -680,12 +687,18 @@ export function createGame(
       if (snapTimer >= 1 / CONFIG.network.snapshotRate) {
         snapTimer = 0
         const mySeat = cars.seatOf('host')
+        // While the host's own get-in / get-out choreography runs, clients
+        // see the streamed rig beats (door reach, climb, key twist) instead
+        // of snapping into the seat: only flag car/seat once actually seated.
+        const entryBusy = cars.entry.active && cars.entry.phase !== 'ready'
+        const hostSeated = !!mySeat && !entryBusy
+        local.netScriptedRig = entryBusy
         mp?.broadcast({
           t: 'snap', tick: Date.now(),
           players: [
             {
               id: 'host', name: options.playerName, ...local.pose(),
-              ...(mySeat ? { car: mySeat.car, seat: mySeat.seat } : {}),
+              ...(hostSeated ? { car: mySeat!.car, seat: mySeat!.seat } : {}),
             },
             ...[...peers.entries()].map(([id, p]) => ({
               id, name: p.char.name, ...p.char.pose(),
@@ -740,6 +753,8 @@ export function createGame(
           drive: { throttle: -input.state.moveZ, steer: input.state.moveX, handbrake: input.state.jumpHeld },
           interact: netInteractQueued,
           ragdoll: netRagdollQueued,
+          flying: local.flying,
+          descend: input.state.descend,
         })
         netInteractQueued = false
         netJumpQueued = false

@@ -56,6 +56,28 @@ interface DoorAnim {
   to: number
 }
 
+/** One client-side snapshot blend: everything animated on a remote car. */
+interface NetBlend {
+  fromX: number; fromY: number; fromZ: number; fromYaw: number
+  fromRoll: number; fromPitch: number; fromSpeed: number
+  fromSteer: number; fromBrake: number; fromSquash: number
+  fromDoors: number[]; fromSusp: number[]
+  fromSpin: number[]; fromSkid: number[]
+  toX: number; toY: number; toZ: number; toYaw: number
+  toRoll: number; toPitch: number; toSpeed: number
+  toSteer: number; toBrake: number; toSquash: number
+  toDoors: number[]; toSusp: number[]
+  toSpin: number[]; toSkid: number[]
+  airborne: boolean
+  t: number; dur: number
+}
+
+const fitN = (a: readonly number[] | undefined, n: number): number[] => {
+  const out = new Array<number>(n).fill(0)
+  if (a) for (let i = 0; i < n && i < a.length; i++) out[i] = a[i]
+  return out
+}
+
 /**
  * Owns every vehicle in the world, who is sitting where, and the local
  * player's enter/exit choreography.
@@ -89,13 +111,7 @@ export class Cars {
   /** Pending door animations (remote enter / exit). */
   private doorAnims: DoorAnim[] = []
   /** Client: per-car interpolation window between host snapshots. */
-  private netInterp: Array<{
-    fromX: number; fromY: number; fromZ: number; fromYaw: number
-    fromRoll: number; fromPitch: number; fromSpeed: number
-    toX: number; toY: number; toZ: number; toYaw: number
-    toRoll: number; toPitch: number; toSpeed: number
-    t: number; dur: number
-  } | null> = []
+  private netInterp: Array<NetBlend | null> = []
 
   constructor(private env: CarsOptions) {}
 
@@ -283,83 +299,115 @@ export class Cars {
       engine: car.engineOn,
       brake: car.brakeLamps, head: car.headlights, roll: car.rollAngle,
       pitch: car.pitchAngle, gear: car.gear, rpm: car.rpm,
+      spin: car.wheelSpinRates,
+      susp: car.suspensionTravel.slice(),
+      skid: car.wheelSkid,
+      squash: car.squash,
+      airborne: car.airborne,
       seats: (this.occ[id] ?? []).slice(),
     }))
   }
 
-  /** Client: adopt the host's car states; pose is interpolated in step(). */
+  /** Client: adopt the host's car states; everything animates in step(). */
   applyNet(states: readonly CarNet[]) {
     while (this.netInterp.length < this.list.length) this.netInterp.push(null)
     const dur = 1 / Math.max(1, CONFIG.network.snapshotRate)
     for (const s of states) {
       const car = this.list[s.id]
       if (!car) continue
-      for (let i = 0; i < s.doors.length; i++) car.setDoor(i, s.doors[i])
+      const nDoors = car.rig.def.doors.length
+      const doors = fitN(s.doors, nDoors)
+      const susp = fitN(s.susp, 4)
+      const spin = fitN(s.spin, 4)
+      const skid = fitN(s.skid, 4)
+      const squash = s.squash ?? 0
+      const airborne = s.airborne === true
       car.engineOn = s.engine
-      car.setLampLevels(s.brake, s.head)
-      car.setDrive(s.gear, s.rpm, s.steer)
+      car.headlights = THREE.MathUtils.clamp(s.head, 0, 1)
+      car.setDrive(s.gear, s.rpm, car.steerAngle) // gear/rpm: HUD/audio
       // Seat occupancy (ids) so clients know who rides where.
       if (!this.occ[s.id]) this.occ[s.id] = new Array(car.rig.def.seats.length).fill('')
       for (let i = 0; i < this.occ[s.id].length; i++) this.occ[s.id][i] = s.seats[i] ?? ''
       const cur = this.netInterp[s.id]
-      if (!cur) {
+      if (!cur || Math.hypot(s.x - car.x, s.z - car.z) > 12) {
+        // First snapshot / respawn / host teleport: snap all visual state.
         car.setNetState(s.x, s.y, s.z, s.yaw, s.speed)
         car.setRoll(s.roll, s.pitch)
+        car.setDrive(s.gear, s.rpm, s.steer)
+        car.setLampLevels(s.brake, s.head)
+        car.setNetDoors(doors)
+        car.setNetSusp(susp)
+        car.setNetSquash(squash)
+        car.setNetEffects(spin, skid, airborne)
         car.syncRig()
         this.netInterp[s.id] = {
           fromX: s.x, fromY: s.y, fromZ: s.z, fromYaw: s.yaw,
           fromRoll: s.roll, fromPitch: s.pitch, fromSpeed: s.speed,
+          fromSteer: s.steer, fromBrake: s.brake, fromSquash: squash,
+          fromDoors: doors.slice(), fromSusp: susp.slice(),
+          fromSpin: spin.slice(), fromSkid: skid.slice(),
           toX: s.x, toY: s.y, toZ: s.z, toYaw: s.yaw,
           toRoll: s.roll, toPitch: s.pitch, toSpeed: s.speed,
+          toSteer: s.steer, toBrake: s.brake, toSquash: squash,
+          toDoors: doors.slice(), toSusp: susp.slice(),
+          toSpin: spin.slice(), toSkid: skid.slice(),
+          airborne,
           t: dur, dur,
         }
         continue
       }
-      if (Math.hypot(s.x - car.x, s.z - car.z) > 12) {
-        // Respawn / host teleport: snap rather than slide across the map.
-        car.setNetState(s.x, s.y, s.z, s.yaw, s.speed)
-        car.setRoll(s.roll, s.pitch)
-        car.syncRig()
-        this.netInterp[s.id] = {
-          fromX: s.x, fromY: s.y, fromZ: s.z, fromYaw: s.yaw,
-          fromRoll: s.roll, fromPitch: s.pitch, fromSpeed: s.speed,
-          toX: s.x, toY: s.y, toZ: s.z, toYaw: s.yaw,
-          toRoll: s.roll, toPitch: s.pitch, toSpeed: s.speed,
-          t: dur, dur,
-        }
-        continue
-      }
-      // Blend from the currently displayed pose to the new snapshot pose.
+      // Blend from the currently displayed state to the new snapshot state.
       this.netInterp[s.id] = {
         fromX: car.x, fromY: car.y, fromZ: car.z, fromYaw: car.yaw,
         fromRoll: car.rollAngle, fromPitch: car.pitchAngle, fromSpeed: car.speed,
+        fromSteer: car.steerAngle, fromBrake: car.brakeLamps, fromSquash: car.squash,
+        fromDoors: car.doorsOpen.slice(), fromSusp: car.suspensionTravel.slice(),
+        fromSpin: car.wheelSpinRates, fromSkid: car.wheelSkid,
         toX: s.x, toY: s.y, toZ: s.z, toYaw: s.yaw,
         toRoll: s.roll, toPitch: s.pitch, toSpeed: s.speed,
+        toSteer: s.steer, toBrake: s.brake, toSquash: squash,
+        toDoors: doors, toSusp: susp,
+        toSpin: spin, toSkid: skid,
+        airborne,
         t: 0, dur,
       }
     }
   }
 
-  /** Client: ease the displayed car poses through the current snapshot window. */
+  /** Client: ease every animated car part through the snapshot window. */
   private advanceNet(dt: number) {
     for (let i = 0; i < this.list.length; i++) {
-      const e = this.netInterp[i]
-      if (!e || e.t >= e.dur) continue
       const car = this.list[i]
-      e.t = Math.min(e.dur, e.t + dt)
-      const u = e.dur > 0 ? e.t / e.dur : 1
-      const yaw = e.fromYaw + angleDelta(e.fromYaw, e.toYaw) * u
-      car.setNetState(
-        e.fromX + (e.toX - e.fromX) * u,
-        e.fromY + (e.toY - e.fromY) * u,
-        e.fromZ + (e.toZ - e.fromZ) * u,
-        yaw,
-        e.fromSpeed + (e.toSpeed - e.fromSpeed) * u,
-      )
-      car.setRoll(
-        e.fromRoll + (e.toRoll - e.fromRoll) * u,
-        e.fromPitch + (e.toPitch - e.fromPitch) * u,
-      )
+      const e = this.netInterp[i]
+      if (e && e.t < e.dur) {
+        e.t = Math.min(e.dur, e.t + dt)
+        const u = e.dur > 0 ? e.t / e.dur : 1
+        const lerp = (a: number, b: number) => a + (b - a) * u
+        const lerpArr = (a: readonly number[], b: readonly number[], n: number) => {
+          const out = new Array<number>(n)
+          for (let j = 0; j < n; j++) out[j] = lerp(a[j] ?? 0, b[j] ?? 0)
+          return out
+        }
+        const yaw = e.fromYaw + angleDelta(e.fromYaw, e.toYaw) * u
+        car.setNetState(
+          lerp(e.fromX, e.toX), lerp(e.fromY, e.toY), lerp(e.fromZ, e.toZ),
+          yaw, lerp(e.fromSpeed, e.toSpeed),
+        )
+        car.setRoll(lerp(e.fromRoll, e.toRoll), lerp(e.fromPitch, e.toPitch))
+        car.setDrive(car.gear, car.rpm, lerp(e.fromSteer, e.toSteer))
+        car.setLampLevels(lerp(e.fromBrake, e.toBrake), car.headlights)
+        car.setNetSquash(lerp(e.fromSquash, e.toSquash))
+        car.setNetDoors(lerpArr(e.fromDoors, e.toDoors, e.toDoors.length))
+        car.setNetSusp(lerpArr(e.fromSusp, e.toSusp, 4))
+        car.setNetEffects(
+          lerpArr(e.fromSpin, e.toSpin, 4),
+          lerpArr(e.fromSkid, e.toSkid, 4),
+          e.airborne,
+        )
+      }
+      // Tyres keep rolling between snapshots; contact patches feed marks/audio.
+      car.advanceNetWheels(dt)
+      car.updateNetContacts(this.env.ground, this.env.surface)
       car.syncRig()
     }
   }

@@ -873,6 +873,35 @@ export class CarPhysics {
     this.speed = speed
   }
 
+  /**
+   * Network replay (clients): refresh each wheel's world contact patch and
+   * the car's surface from the interpolated pose, using the same raycast
+   * geometry as the host. No forces are applied — this feeds skid marks,
+   * tyre screech and wheel contact state.
+   */
+  updateNetContacts(
+    ground: (x: number, z: number, refY?: number) => number,
+    surface: SurfaceFn,
+  ) {
+    const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw)
+    const sp = Math.sin(this.pitch), cp = Math.cos(this.pitch)
+    const sr = Math.sin(this.roll), cr = Math.cos(this.roll)
+    const minComp = Math.max(-0.02, this.sag0 + this.H.suspensionLowerLimit)
+    for (let i = 0; i < 4; i++) {
+      const w = this.wheels[i]
+      const g = w.geom
+      const wx = this.x + g.lx * cy + g.lz * sy
+      const wz = this.z - g.lx * sy + g.lz * cy
+      const mountY = this.y + (g.lx * sr * cp - g.lz * sp)
+      const gy = ground(wx, wz, this.y)
+      w.wx = wx; w.wz = wz; w.groundY = gy
+      w.surface = surface(wx, wz, this.y)
+      const rawComp = this.sag0 + (gy - mountY)
+      w.contact = rawComp > minComp - 0.005
+    }
+    this.surface = surface(this.x, this.z, this.y)
+  }
+
   /** Pedestrian/camera-blocking collider for this car's current pose (one
    *  oriented box: min/max are its bounding AABB, `obb` the exact shape). */
   updateFootBoxes(): BoxCollider[] {

@@ -14,7 +14,9 @@ import type { BoxCollider } from '../world/types'
 export interface NetworkPose {
   x: number; y: number; z: number; yaw: number; speed: number; grounded: boolean; run: boolean
   /** World velocity (m/s): lets clients extrapolate between snapshots. */
-  vx?: number; vz?: number
+  vx?: number; vy?: number; vz?: number
+  /** True while F2 flight is active (clients render the flight pose). */
+  flying?: boolean
   /** Camera look direction so remote avatars' heads track their own view. */
   camYaw?: number; camPitch?: number
   /** True while a vehicle owns this body: the receiver seats it in the car. */
@@ -23,6 +25,7 @@ export interface NetworkPose {
   rag?: number[]
 }
 const _posePos = new THREE.Vector3()
+const _poseQuat = new THREE.Quaternion()
 const _cLocal: Vec2 = { x: 0, z: 0 }
 const _cClosest: Vec2 = { x: 0, z: 0 }
 
@@ -196,6 +199,11 @@ export class Character {
   private netGrounded = true
   /** Remote side: the body is currently mirroring a host-streamed ragdoll. */
   netRagdoll = false
+  /**
+   * Stream the full rig even when not ragdolled: used while a scripted car
+   * entry / exit choreography owns the body (clients mirror the host's beats).
+   */
+  netScriptedRig = false
   private netAge = 0
 
   private parts: BodyPart[]
@@ -1222,20 +1230,24 @@ export class Character {
     const lead = Math.min(this.netAge, 0.12)
     const tx = t.x + (t.vx ?? 0) * lead
     const tz = t.z + (t.vz ?? 0) * lead
+    // Vertical dead-reckoning while flying (climb/descend at up to 9 m/s).
+    const ty = t.y + (t.flying ? (t.vy ?? 0) * lead : 0)
     const pos = this.group.position
-    if (Math.hypot(tx - pos.x, tz - pos.z) > 4 || Math.abs(t.y - pos.y) > 4) {
-      pos.set(tx, t.y, tz) // late join / respawn: snap instead of sliding
+    if (Math.hypot(tx - pos.x, tz - pos.z) > 4 || Math.abs(ty - pos.y) > 4) {
+      pos.set(tx, ty, tz) // late join / respawn: snap instead of sliding
     }
     const prevY = pos.y
     const k = damp(dt, CONFIG.network.interpolation)
     pos.x += (tx - pos.x) * k
-    pos.y += (t.y - pos.y) * k
+    pos.y += (ty - pos.y) * k
     pos.z += (tz - pos.z) * k
     this.yaw = angleLerp(this.yaw, t.yaw, k)
     this.group.rotation.y = this.yaw
     if (t.camYaw !== undefined) this.setCameraLook(t.camYaw, t.camPitch ?? 0)
     this.speed = t.speed
     this.running = t.run
+    this.flying = t.flying === true
+    if (t.vy !== undefined) this.velocity.y = t.vy
     // Reconstruct landing impact from the fall the host reports
     const vyEst = dt > 0 ? (t.y - prevY) / dt : 0
     if (t.grounded && !this.netGrounded && vyEst < -2.5) {
@@ -1251,9 +1263,12 @@ export class Character {
    * renders the same fall and get-up (rounding keeps the packet small).
    */
   netRig(): number[] | null {
-    if (!this.rag && this.getUpT < 0) return null
+    if (!this.rag && this.getUpT < 0 && !this.netScriptedRig) return null
     const wp = this.group.getWorldPosition(_posePos)
-    const gq = this.group.quaternion
+    // World orientation: while parented to a seat anchor the local quaternion
+    // is only relative to the car, and receivers place the rig in the scene.
+    this.group.getWorldQuaternion(_poseQuat)
+    const gq = _poseQuat
     const r4 = (v: number) => Math.round(v * 1e4) / 1e4
     const out = [r4(wp.x), r4(wp.y), r4(wp.z), r4(gq.x), r4(gq.y), r4(gq.z), r4(gq.w)]
     for (const o of this.rigBones()) {
@@ -1284,6 +1299,7 @@ export class Character {
     this.velocity.set(0, 0, 0)
     this.speed = 0
     this.grounded = false
+    this.flying = false
   }
 
   /** Drop the network ragdoll override (host says we are back on our feet). */
@@ -1328,7 +1344,8 @@ export class Character {
     const p: NetworkPose = {
       x: wp.x, y: wp.y, z: wp.z,
       yaw: this.yaw, speed: this.speed, grounded: this.grounded, run: this.running,
-      vx: this.velocity.x, vz: this.velocity.z,
+      vx: this.velocity.x, vy: this.velocity.y, vz: this.velocity.z,
+      flying: this.flying,
     }
     if (this.camLook) { p.camYaw = this.camLookYaw; p.camPitch = this.camLookPitch }
     if (this.scripted && this.seatParams.blend > 0.5) p.seated = true

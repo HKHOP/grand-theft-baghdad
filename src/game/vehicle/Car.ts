@@ -140,6 +140,12 @@ export class Car {
   }
   /** Front/rear wheel slip (0..1) — tyre smoke / skid marks. */
   get wheelSkid() { return this.p.wheelStates.map((w) => w.skid) }
+  /** Per-wheel angular velocity (rad/s) — sent to clients so tyres roll. */
+  get wheelSpinRates() { return this.p.wheelStates.map((w) => w.spin) }
+  /** Per-wheel suspension travel (m) used by the rig. */
+  get suspensionTravel(): readonly number[] { return this.suspTravel }
+  /** Visual landing squash 0..1. */
+  get squash() { return this.landSquash }
   /** Per-wheel world contact patch (x/z/groundY/contact/skid) — skid marks. */
   get wheelContacts() { return this.p.wheelStates }
   get steerAngle() { return this.p.steerAngle }
@@ -312,6 +318,55 @@ export class Car {
     this.p.gear = gear
     this.p.rpm = rpm
     this.p.steerAngle = steer
+  }
+  /** Adopt host door openings directly (no free-swing integration on clients). */
+  setNetDoors(levels: readonly number[]) {
+    for (let i = 0; i < this.doorsOpen.length; i++) {
+      const v = THREE.MathUtils.clamp(levels[i] ?? 0, 0, 1)
+      this.doorsOpen[i] = v
+      const d = this.doorStates[i]
+      if (d) {
+        d.frac = v
+        d.vel = 0
+        d.heldT = 0
+        d.latched = v <= 0.015
+      }
+    }
+  }
+  /** Adopt host suspension travel per wheel. */
+  setNetSusp(travel: readonly number[]) {
+    for (let i = 0; i < this.suspTravel.length; i++) {
+      this.suspTravel[i] = travel[i] ?? 0
+    }
+  }
+  /** Adopt the host's landing squash. */
+  setNetSquash(v: number) { this.landSquash = THREE.MathUtils.clamp(v, 0, 1) }
+  /**
+   * Adopt host wheel spin rates, skid levels and airborne flag. The spin
+   * ANGLE keeps integrating locally in advanceNetWheels() so the tyres roll
+   * smoothly between snapshots instead of jumping at 20 Hz.
+   */
+  setNetEffects(spin: readonly number[], skid: readonly number[], airborne: boolean) {
+    const ws = this.p.wheelStates
+    let skidSum = 0
+    for (let i = 0; i < 4 && i < ws.length; i++) {
+      const w = ws[i]
+      w.spin = spin[i] ?? 0
+      w.skid = THREE.MathUtils.clamp(skid[i] ?? 0, 0, 1)
+      skidSum += w.skid
+    }
+    this.p.skid = ws.length ? skidSum / Math.min(4, ws.length) : 0
+    this.p.airborne = airborne
+  }
+  /** Client: integrate the tyres' spin angles from the adopted spin rates. */
+  advanceNetWheels(dt: number) {
+    const ws = this.p.wheelStates
+    for (let i = 0; i < 4 && i < ws.length; i++) ws[i].spinAngle += ws[i].spin * dt
+    this.p.wheelSpin = ws[2]?.spinAngle ?? 0
+  }
+  /** Client: refresh wheel contact patches for skid marks / tyre audio. */
+  updateNetContacts(ground: GroundFn, surface: SurfaceFn) {
+    this.p.updateNetContacts(ground, surface)
   }
 
   /** Move every rigid part to the current pose (cheap; called every step). */
