@@ -1,5 +1,6 @@
 import { CONFIG, CAR_SCALE } from '../config'
-import type { BoxCollider } from '../world/types'
+import { obbBounds, obbContact } from '../world/obb'
+import type { BoxCollider, ObbFootprint } from '../world/types'
 import {
   driveCurve, driveSplit, dragDecel, gearRatio, torqueCurve, tractionCurve,
   TOP_GEAR_RATIO, type Handling,
@@ -160,21 +161,35 @@ export class CarPhysics {
   private halfW: number
   private halfL: number
   private bodyH: number
-  private footprint: number[] = []
-  private bodyRadius = 0.95
-  private footBoxes: BoxCollider[]
-  private selfBoxes: Set<BoxCollider>
+  /** Offset of the rig bbox centre from the car origin (car-local: +X left,
+   *  +Z forward). The models are re-centred but not to the millimetre. */
+  private centerX: number
+  private centerZ: number
+  /** The car's exact oriented footprint (also stored on its foot collider). */
+  private footObb: ObbFootprint = { cx: 0, cz: 0, hw: 0, hl: 0, yaw: 0 }
+  /** One stable collider box for pedestrians/cameras/ragdolls (identity must
+   *  not churn: the world collider list and ignore-sets hold references). */
+  private footBox: BoxCollider = {
+    minX: 0, maxX: 0, minZ: 0, maxZ: 0, height: 1.45, kind: 'prop',
+  }
+  private footBoxes: BoxCollider[] = []
+  private selfBoxes: Set<BoxCollider> = new Set()
   private acc = 0
   private wheelInertia: number
 
   constructor(
     private H: Handling,
     wheels: WheelSet,
-    dims: { halfWidth: number; halfLength: number; bodyHeight: number },
+    dims: {
+      halfWidth: number; halfLength: number; bodyHeight: number
+      centerX?: number; centerZ?: number
+    },
   ) {
     this.halfW = dims.halfWidth
     this.halfL = dims.halfLength
     this.bodyH = dims.bodyHeight
+    this.centerX = dims.centerX ?? 0
+    this.centerZ = dims.centerZ ?? 0
     this.wheels = wheels.map((g) => ({
       geom: g, compression: 0, prevCompression: 0, contact: false, load: 0,
       surface: 'asphalt', surfaceGrip: 1, slipAngle: 0, slipRatio: 0, skid: 0,
@@ -214,16 +229,15 @@ export class CarPhysics {
     this.comHeight = rollArm // reuse as the roll arm
     this.wheelInertia = this.H.mass * P().wheelInertia * (wheels[0].radius ** 2)
 
-    // Collision footprint: a row of circles as wide as the shell.
-    this.bodyRadius = this.halfW
-    const span = Math.max(0, this.halfL - this.halfW)
-    const n = Math.max(2, Math.round((this.halfL * 2 - this.halfW * 2) / (this.halfW * 2)) + 1)
-    this.footprint = Array.from({ length: n }, (_, i) =>
-      n === 1 ? 0 : -span + (2 * span * i) / (n - 1))
-    this.footBoxes = this.footprint.map(() => ({
-      minX: 0, maxX: 0, minZ: 0, maxZ: 0, height: 1.45, kind: 'prop' as const,
-    }))
+    // Collision shape: the exact oriented body box (halfW × halfL from the
+    // rig bbox). World/car contacts solve OBB-vs-AABB/OBB by SAT; the single
+    // foot collider carries the same OBB for characters, ragdolls and camera.
+    this.footObb.hw = this.halfW
+    this.footObb.hl = this.halfL
+    this.footBox.obb = this.footObb
+    this.footBoxes = [this.footBox]
     this.selfBoxes = new Set(this.footBoxes)
+    this.updateFootBoxes()
   }
 
   // ---- mass & geometry for the collision solver ------------------------
@@ -234,6 +248,15 @@ export class CarPhysics {
   get selfBoxColliderSet(): ReadonlySet<BoxCollider> { return this.selfBoxes }
   get bodyLength() { return this.halfL * 2 }
   get bodyWidth() { return this.halfW * 2 }
+  /** Current oriented footprint (live object, synced to the car's pose). */
+  get obb(): ObbFootprint {
+    const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw)
+    // local +X (left) = (cy, -sy), local +Z (forward) = (sy, cy)
+    this.footObb.cx = this.x + this.centerX * cy + this.centerZ * sy
+    this.footObb.cz = this.z - this.centerX * sy + this.centerZ * cy
+    this.footObb.yaw = this.yaw
+    return this.footObb
+  }
 
   /** On its side or roof: no driving, only getting out (and shoving it back). */
   get flipped() { return Math.abs(this.roll) > P().flipAngle }
@@ -273,6 +296,7 @@ export class CarPhysics {
       w.spin = 0; w.slipAngle = 0; w.slipRatio = 0; w.skid = 0; w.load = 0; w.contact = false
       w.compression = this.sag0; w.prevCompression = this.sag0
     }
+    this.updateFootBoxes()
   }
 
   /** Drop the car into motion along its nose at `v` m/s (tests, ramps, spawns). */
@@ -312,6 +336,9 @@ export class CarPhysics {
       this.acc -= h
       n++
     }
+    // Keep the foot collider in sync with the solved pose for every caller
+    // (Cars re-syncs after car-vs-car separation too).
+    this.updateFootBoxes()
   }
 
   /** One fixed physics substep. */
@@ -720,48 +747,45 @@ export class CarPhysics {
   }
 
   /**
-   * Car vs world boxes: circle footprints against AABBs with proper impulse
-   * resolution — the push-out kills the normal velocity, tangential friction
-   * scrapes speed off, and an off-centre contact spins the car (clipping a
-   * pole with a bumper corner swings the tail out, like GTA).
+   * Car vs world boxes: the oriented body box against AABBs (SAT, minimum
+   * translation vector) with proper impulse resolution — the push-out kills
+   * the normal velocity, tangential friction scrapes speed off, and an
+   * off-centre contact spins the car (clipping a pole with a bumper corner
+   * swings the tail out, like GTA). The OBB is the measured rig bbox, so
+   * flat nose/tail/sides and sharp corners collide where the mesh is.
    */
   private resolveWorld(dt: number, env: CarEnv) {
-    const R = this.bodyRadius
     const colliders = env.colliders
     const ignore = env.ignore
+    const circum = Math.hypot(this.halfW, this.halfL)
+    const groundY = this.groundYAt(this.x, this.z, env)
+    const boxObb: ObbFootprint = { cx: 0, cz: 0, hw: 0, hl: 0, yaw: 0 }
     let hit: ContactInfo | null = null
     for (let iter = 0; iter < 3; iter++) {
       const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw)
+      const carObb = this.obb
       let worst = 0, nx = 0, nz = 0, px = 0, pz = 0
-      for (const off of this.footprint) {
-        const cx = this.x + sy * off
-        const cz = this.z + cy * off
-        for (const b of colliders) {
-          if (this.selfBoxes.has(b) || (ignore && ignore.has(b))) continue
-          const base = b.base ?? 0
-          if (b.height <= this.groundYAt(cx, cz, env) + P().kerbClearance) continue
-          if (this.y + 1.35 < base || this.y > b.height) continue
-          const qx = clamp(cx, b.minX, b.maxX)
-          const qz = clamp(cz, b.minZ, b.maxZ)
-          let dx = cx - qx, dz = cz - qz
-          let d = Math.hypot(dx, dz)
-          if (d >= R) continue
-          let pen: number
-          if (d < 1e-6) {
-            const dl = cx - b.minX, dr = b.maxX - cx
-            const db = cz - b.minZ, df = b.maxZ - cz
-            const m = Math.min(dl, dr, db, df)
-            pen = R + m
-            if (m === dl) { dx = -1; dz = 0 }
-            else if (m === dr) { dx = 1; dz = 0 }
-            else if (m === db) { dx = 0; dz = -1 }
-            else { dx = 0; dz = 1 }
-          } else {
-            pen = R - d
-            dx /= d; dz /= d
-          }
-          if (pen > worst) { worst = pen; nx = dx; nz = dz; px = cx - nx * R; pz = cz - nz * R }
+      for (const b of colliders) {
+        if (this.selfBoxes.has(b) || (ignore && ignore.has(b))) continue
+        const base = b.base ?? 0
+        if (b.height <= groundY + P().kerbClearance) continue
+        if (this.y + this.bodyH < base || this.y > b.height) continue
+        const bcx = (b.minX + b.maxX) / 2, bcz = (b.minZ + b.maxZ) / 2
+        const bhw = (b.maxX - b.minX) / 2, bhh = (b.maxZ - b.minZ) / 2
+        // Broadphase: bounding circles around the actual OBB centre.
+        const dcx = carObb.cx - bcx, dcz = carObb.cz - bcz
+        const rSum = circum + Math.hypot(bhw, bhh)
+        if (dcx * dcx + dcz * dcz > rSum * rSum) continue
+        let bObb: ObbFootprint
+        if (b.obb) bObb = b.obb
+        else {
+          boxObb.cx = bcx; boxObb.cz = bcz
+          boxObb.hw = bhw; boxObb.hl = bhh; boxObb.yaw = 0
+          bObb = boxObb
         }
+        const res = obbContact(carObb, bObb)
+        if (!res || res.pen <= worst) continue
+        worst = res.pen; nx = res.nx; nz = res.nz; px = res.px; pz = res.pz
       }
       if (worst <= 1e-4) break
       // Separate.
@@ -849,20 +873,21 @@ export class CarPhysics {
     this.speed = speed
   }
 
-  /** Pedestrian-blocking boxes for this car's current pose. */
+  /** Pedestrian/camera-blocking collider for this car's current pose (one
+   *  oriented box: min/max are its bounding AABB, `obb` the exact shape). */
   updateFootBoxes(): BoxCollider[] {
-    const s = Math.sin(this.yaw), c = Math.cos(this.yaw)
-    const R = this.bodyRadius
+    const o = this.obb
+    const b = obbBounds(o)
+    const box = this.footBox
+    box.minX = b.minX; box.maxX = b.maxX
+    box.minZ = b.minZ; box.maxZ = b.maxZ
+    // Top of the body, accounting for roll (the rig lifts the rolled body so
+    // it rests on the ground — see rollLift).
     const lift = this.rollLift
-    for (let i = 0; i < this.footprint.length; i++) {
-      const cx = this.x + s * this.footprint[i]
-      const cz = this.z + c * this.footprint[i]
-      const box = this.footBoxes[i]
-      box.minX = cx - R; box.maxX = cx + R
-      box.minZ = cz - R; box.maxZ = cz + R
-      box.height = this.y + lift + 1.35
-      box.base = Math.max(0, this.y - 0.1)
-    }
+    const topExt = Math.abs(Math.sin(this.roll)) * this.halfW
+      + Math.max(0, Math.cos(this.roll)) * this.bodyH
+    box.height = this.y + lift + topExt
+    box.base = Math.max(0, this.y - 0.1)
     return this.footBoxes
   }
 }

@@ -1,6 +1,9 @@
 import * as THREE from 'three'
 import { CONFIG } from '../config'
 import type { CharacterRig } from './buildCharacter'
+import {
+  colliderClosestXZ, colliderContainsXZ, colliderToLocal, type Vec2,
+} from '../world/obb'
 import type { BoxCollider } from '../world/types'
 
 /**
@@ -60,6 +63,8 @@ const _qJ = new THREE.Quaternion()
 const _m = new THREE.Matrix4()
 
 const UP = new THREE.Vector3(0, 1, 0)
+const _ragLocal: Vec2 = { x: 0, z: 0 }
+const _ragClosest: Vec2 = { x: 0, z: 0 }
 
 export class Ragdoll {
   readonly pos: THREE.Vector3[] = []
@@ -421,37 +426,49 @@ export class Ragdoll {
         p.y = gy + r
         this.touching[i] = true
       }
-      // world boxes (walls, kerbs, buildings) — sphere vs AABB
+      // world boxes (walls, kerbs, buildings, cars) — sphere vs AABB/OBB
       for (const c of this.near) {
         const base = c.base ?? 0
         if (p.y + r < base || p.y - r > c.height) continue
-        const qx = Math.min(c.maxX, Math.max(c.minX, p.x))
-        const qz = Math.min(c.maxZ, Math.max(c.minZ, p.z))
         // top surface: treat as ground while we are above it
-        if (p.x >= c.minX && p.x <= c.maxX && p.z >= c.minZ && p.z <= c.maxZ) {
+        if (colliderContainsXZ(c, p.x, p.z)) {
           if (p.y < c.height + r) {
             if (p.y > c.height - 0.25) {
               p.y = c.height + r
               this.touching[i] = true
             } else {
               // inside the wall body: push out through the nearest face
-              const dL = p.x - c.minX, dR = c.maxX - p.x
-              const dB = p.z - c.minZ, dF = c.maxZ - p.z
-              const m = Math.min(dL, dR, dB, dF)
-              if (m === dL) p.x = c.minX - r
-              else if (m === dR) p.x = c.maxX + r
-              else if (m === dB) p.z = c.minZ - r
-              else p.z = c.maxZ + r
+              const o = c.obb
+              if (o) {
+                colliderToLocal(c, p.x, p.z, _ragLocal)
+                const dL = _ragLocal.x + o.hw, dR = o.hw - _ragLocal.x
+                const dB = _ragLocal.z + o.hl, dF = o.hl - _ragLocal.z
+                const m = Math.min(dL, dR, dB, dF)
+                const co = Math.cos(o.yaw), si = Math.sin(o.yaw)
+                if (m === dL) { p.x -= co * (dL + r); p.z += si * (dL + r) }
+                else if (m === dR) { p.x += co * (dR + r); p.z -= si * (dR + r) }
+                else if (m === dB) { p.x -= si * (dB + r); p.z -= co * (dB + r) }
+                else { p.x += si * (dF + r); p.z += co * (dF + r) }
+              } else {
+                const dL = p.x - c.minX, dR = c.maxX - p.x
+                const dB = p.z - c.minZ, dF = c.maxZ - p.z
+                const m = Math.min(dL, dR, dB, dF)
+                if (m === dL) p.x = c.minX - r
+                else if (m === dR) p.x = c.maxX + r
+                else if (m === dB) p.z = c.minZ - r
+                else p.z = c.maxZ + r
+              }
             }
           }
           continue
         }
-        const dx = p.x - qx, dz = p.z - qz
+        colliderClosestXZ(c, p.x, p.z, _ragClosest)
+        const dx = p.x - _ragClosest.x, dz = p.z - _ragClosest.z
         const d2 = dx * dx + dz * dz
         if (d2 < r * r && d2 > 1e-9) {
           const d = Math.sqrt(d2)
-          p.x = qx + (dx / d) * r
-          p.z = qz + (dz / d) * r
+          p.x = _ragClosest.x + (dx / d) * r
+          p.z = _ragClosest.z + (dz / d) * r
           this.touching[i] = true
         }
       }

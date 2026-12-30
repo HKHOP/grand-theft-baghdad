@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { CONFIG } from '../config'
 import type { CharacterRig } from './buildCharacter'
+import { colliderClosestXZ, colliderToLocal, type Vec2 } from '../world/obb'
 import type { BoxCollider } from '../world/types'
 
 export interface JointRef { obj: THREE.Object3D; axis: 'x' | 'z' }
@@ -55,6 +56,8 @@ const _pa = new THREE.Vector3()
 const _pb = new THREE.Vector3()
 const _sp = new THREE.Vector3()
 const _push = new THREE.Vector3()
+const _bcClosest: Vec2 = { x: 0, z: 0 }
+const _bcLocal: Vec2 = { x: 0, z: 0 }
 const SAMPLES = [0.05, 0.25, 0.5, 0.75, 0.95, 1.0]
 
 /**
@@ -79,9 +82,10 @@ export function findWorstPenetration(
       if (maxX < c.minX || minX > c.maxX || maxY < base || minY > c.height || maxZ < c.minZ || minZ > c.maxZ) continue
       for (const t of SAMPLES) {
         _sp.lerpVectors(_pa, _pb, t)
-        const cx = THREE.MathUtils.clamp(_sp.x, c.minX, c.maxX)
+        colliderClosestXZ(c, _sp.x, _sp.z, _bcClosest)
+        const cx = _bcClosest.x
         const cy = THREE.MathUtils.clamp(_sp.y, base, c.height)
-        const cz = THREE.MathUtils.clamp(_sp.z, c.minZ, c.maxZ)
+        const cz = _bcClosest.z
         const dx = _sp.x - cx, dy = _sp.y - cy, dz = _sp.z - cz
         const distSq = dx * dx + dy * dy + dz * dz
         if (distSq >= seg.r * seg.r) continue
@@ -102,12 +106,29 @@ export function findWorstPenetration(
             const lenSq = x * x + y * y + z * z
             if (lenSq < bestLen) { bestLen = lenSq; _push.set(x, y, z) }
           }
-          consider(c.minX - seg.r - _sp.x, 0, 0)
-          consider(c.maxX + seg.r - _sp.x, 0, 0)
-          consider(0, c.height + seg.r - _sp.y, 0)
-          if (base > 0.05) consider(0, base - seg.r - _sp.y, 0)
-          consider(0, 0, c.minZ - seg.r - _sp.z)
-          consider(0, 0, c.maxZ + seg.r - _sp.z)
+          const o = c.obb
+          if (o) {
+            colliderToLocal(c, _sp.x, _sp.z, _bcLocal)
+            const lx = _bcLocal.x, lz = _bcLocal.z
+            const co = Math.cos(o.yaw), si = Math.sin(o.yaw)
+            const eL = lx + o.hw + seg.r
+            const eR = o.hw - lx + seg.r
+            const eB = lz + o.hl + seg.r
+            const eF = o.hl - lz + seg.r
+            consider(-co * eL, 0, si * eL)
+            consider(co * eR, 0, -si * eR)
+            consider(0, c.height + seg.r - _sp.y, 0)
+            if (base > 0.05) consider(0, base - seg.r - _sp.y, 0)
+            consider(-si * eB, 0, -co * eB)
+            consider(si * eF, 0, co * eF)
+          } else {
+            consider(c.minX - seg.r - _sp.x, 0, 0)
+            consider(c.maxX + seg.r - _sp.x, 0, 0)
+            consider(0, c.height + seg.r - _sp.y, 0)
+            if (base > 0.05) consider(0, base - seg.r - _sp.y, 0)
+            consider(0, 0, c.minZ - seg.r - _sp.z)
+            consider(0, 0, c.maxZ + seg.r - _sp.z)
+          }
         }
         const horizontal = Math.hypot(_push.x, _push.z)
         // Top-surface CONTACT (sample outside/above the box, resting on

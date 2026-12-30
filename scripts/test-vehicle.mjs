@@ -32,6 +32,8 @@ await esbuild.build({
     handling: 'src/game/vehicle/handling.ts',
     surface: 'src/game/vehicle/surface.ts',
     cars: 'src/game/vehicle/Cars.ts',
+    char: 'src/game/character/Character.ts',
+    obb: 'src/game/world/obb.ts',
   },
   outdir: outDir,
   plugins: [{
@@ -58,6 +60,8 @@ const { Car } = require(path.join(outDir, 'car.cjs'))
 const { VEHICLE_TYPES } = require(path.join(outDir, 'types.cjs'))
 const { SURFACES } = require(path.join(outDir, 'surface.cjs'))
 const { resolveCarPair } = require(path.join(outDir, 'cars.cjs'))
+const { Character } = require(path.join(outDir, 'char.cjs'))
+const { obbContact, obbBounds, colliderContainsXZ, colliderClosestXZ } = require(path.join(outDir, 'obb.cjs'))
 
 const DT = 1 / 60
 const flat = () => 0
@@ -442,14 +446,191 @@ console.log('\n6. collisions')
 }
 
 // =========================================================================
+console.log('\n6b. collision shape accuracy (exact oriented box)')
+// =========================================================================
+{
+  // The mock rig has an empty bbox, so Car falls back to hw=1.0, hl=2.4.
+  const hw = 1.0, hl = 2.4
+
+  // --- SAT contact manifold ------------------------------------------------
+  // Centred head-on wall hit: normal straight back, contact on the centreline
+  // (no torque arm → no phantom spin).
+  const head = obbContact(
+    { cx: 0, cz: 5.7, hw, hl, yaw: 0 },
+    { cx: 0, cz: 10, hw: 5, hl: 2, yaw: 0 },
+  )
+  check('centred head-on contact: normal -Z, pen 0.10, point on centreline',
+    head && Math.abs(head.nx) < 1e-6 && Math.abs(head.nz + 1) < 1e-6 &&
+    Math.abs(head.pen - 0.1) < 1e-6 && Math.abs(head.px) < 1e-6 && Math.abs(head.pz - 8.1) < 0.01,
+    head ? `n=(${fmt(head.nx, 3)}, ${fmt(head.nz, 3)}) pen=${fmt(head.pen, 3)} p=(${fmt(head.px, 3)}, ${fmt(head.pz, 3)})` : 'no contact')
+
+  // Clip a wall edge with the flat nose: the contact point must sit at the
+  // overlapping end of the nose (x 0.75..1 → 0.875), giving a real torque arm.
+  const edge = obbContact(
+    { cx: 0, cz: 5.7, hw, hl, yaw: 0 },
+    { cx: 3.375, cz: 10, hw: 2.625, hl: 2, yaw: 0 },
+  )
+  check('wall-edge clip puts the contact point at the nose overlap (x=0.875)',
+    edge && Math.abs(edge.px - 0.875) < 0.02 && Math.abs(edge.nz + 1) < 1e-6,
+    edge ? `p=(${fmt(edge.px, 3)}, ${fmt(edge.pz, 3)})` : 'no contact')
+
+  // Rotated 45° car nosing into a wall: penetration equals the exact OBB
+  // projection (hw·|sin| + hl·|cos|), not a circle radius.
+  const yaw45 = Math.PI / 4
+  const zExt = hw * Math.abs(Math.sin(yaw45)) + hl * Math.abs(Math.cos(yaw45))
+  const rot = obbContact(
+    { cx: 0, cz: 0.2, hw, hl, yaw: yaw45 },
+    { cx: 0, cz: 10, hw: 5, hl: 7.5, yaw: 0 },
+  )
+  const wantPen = 0.2 + zExt - 2.5
+  check('rotated 45° corner contact matches exact OBB extent',
+    rot && Math.abs(rot.pen - wantPen) < 1e-6 && Math.abs(rot.nx) < 1e-6 && Math.abs(rot.nz + 1) < 1e-6,
+    rot ? `pen ${fmt(rot.pen, 4)} vs exact ${fmt(wantPen, 4)}` : 'no contact')
+  // The contact point must be near the leading corner (world x ≈ 1.0),
+  // not the face midpoint (0) — a corner hit has to spin the car.
+  check('rotated corner contact sits at the leading corner (not face centre)',
+    rot && rot.px > 0.85 && rot.px < 1.15 && rot.pz > 2.45 && rot.pz < 2.56,
+    rot ? `p=(${fmt(rot.px, 3)}, ${fmt(rot.pz, 3)})` : 'no contact')
+
+  // --- actual car-vs-wall stops (measured gap to the wall face) -----------
+  const nose = mk('muscle')
+  nose.placeAt(0, 0, 0, flat)
+  nose.engineOn = true
+  const wallFront = { minX: -5, maxX: 5, minZ: 8, maxZ: 12, height: 10 }
+  for (let i = 0; i < 240; i++) nose.step(DT, { throttle: 1, steer: 0, handbrake: false }, [wallFront], flat, asphalt)
+  const noseGap = 8 - (nose.z + hl)
+  check('flat nose stops flush against the wall (gap within 2 cm)',
+    Math.abs(noseGap) < 0.02 && Math.abs(nose.speed) < 0.5,
+    `gap ${fmt(noseGap * 100, 2)} cm, speed ${fmt(nose.speed, 2)} m/s`)
+
+  const tail = mk('muscle')
+  tail.placeAt(0, 0, Math.PI, flat)
+  tail.engineOn = true
+  const wallRear = { minX: -5, maxX: 5, minZ: -12, maxZ: -4, height: 10 }
+  for (let i = 0; i < 240; i++) tail.step(DT, { throttle: 1, steer: 0, handbrake: false }, [wallRear], flat, asphalt)
+  const tailGap = (tail.z - hl) - (-4)
+  check('tail-first stop is flush too (gap within 2 cm)',
+    Math.abs(tailGap) < 0.02 && Math.abs(tail.speed) < 0.5,
+    `gap ${fmt(tailGap * 100, 2)} cm`)
+
+  const side = mk('muscle')
+  side.placeAt(0.5, 0, 0, flat)
+  const wallSide = { minX: 2, maxX: 5, minZ: -5, maxZ: 5, height: 10 }
+  side.p.vx = 8 // shove sideways into the wall
+  let minSideGap = Infinity
+  for (let i = 0; i < 60; i++) {
+    side.step(DT, { throttle: 0, steer: 0, handbrake: true }, [wallSide], flat, asphalt)
+    minSideGap = Math.min(minSideGap, 2 - (side.x + hw))
+  }
+  const sideGap = 2 - (side.x + hw)
+  check('flat side never tunnels the wall and stops flush, no phantom spin',
+    minSideGap > -0.005 && sideGap < 0.08 && Math.abs(side.yaw) < 0.05,
+    `min gap ${fmt(minSideGap * 100, 2)} cm, final ${fmt(sideGap * 100, 2)} cm, yaw ${fmt(side.yaw, 3)} rad`)
+
+  // --- mid-side pole regression (old circle row had a gap mid-body) --------
+  // A thin pole overlapping the middle of the car's side by 10 cm: the old
+  // 2-circle row (centres at ±1.4, r=1) did not touch it at all at z≈0.4.
+  const mid = mk('muscle')
+  mid.placeAt(0, 0, 0, flat)
+  const pole = { minX: 0.9, maxX: 3, minZ: 0.2, maxZ: 0.6, height: 2 }
+  mid.step(DT, { throttle: 0, steer: 0, handbrake: true }, [pole], flat, asphalt)
+  const pushed = mid.x
+  const overlapLeft = (mid.p.obb.cx + hw) - 0.9
+  check('mid-side pole pushes the car out (old circle row had a gap here)',
+    pushed < -0.09 && pushed > -0.11 && overlapLeft <= 1e-6,
+    `car pushed to x=${fmt(pushed, 3)} (expected -0.10), residual overlap ${fmt(overlapLeft * 100, 3)} cm`)
+
+  // --- car-vs-car OBB contact + separation ---------------------------------
+  const ca = mk('muscle')
+  const cb = mk('muscle')
+  ca.placeAt(0, 0, 0, flat)
+  cb.placeAt(0.5, 3.9, 0, flat)
+  const cc = obbContact(ca.p.obb, cb.p.obb)
+  check('car-vs-car contact uses the exact OBB overlap (pen 0.90)',
+    cc && Math.abs(cc.pen - 0.9) < 1e-6 && Math.abs(cc.nz + 1) < 1e-6,
+    cc ? `pen ${fmt(cc.pen, 3)}` : 'no contact')
+  check('offset car-vs-car contact point is the overlap midpoint (x=0.25)',
+    cc && Math.abs(cc.px - 0.25) < 0.02,
+    cc ? `p=(${fmt(cc.px, 3)}, ${fmt(cc.pz, 3)})` : 'no contact')
+  resolveCarPair(ca, cb)
+  const after = obbContact(ca.p.obb, cb.p.obb)
+  check('resolveCarPair separates the OBBs completely',
+    (!after || after.pen < 1e-6) && Math.abs(cb.z - ca.z - 2 * hl) < 0.02,
+    `gap ${fmt((cb.z - ca.z) - 2 * hl, 3)} m, overlap ${after ? fmt(after.pen, 3) : 'none'}`)
+
+  // Off-centre ram: the struck car should pick up spin from the offset contact.
+  const ramA = mk('muscle'), ramB = mk('muscle')
+  ramA.placeAt(0, 0, 0, flat)
+  ramB.placeAt(0.5, 3.9, 0, flat)
+  ramA.speed = 12
+  resolveCarPair(ramA, ramB)
+  check('off-centre ram spins the struck car (PIT-style torque)',
+    Math.abs(ramB.p.yawRate) > 0.05 && Math.abs(ramA.p.yawRate) > 0.05,
+    `yaw rates ${fmt(ramA.p.yawRate, 2)} / ${fmt(ramB.p.yawRate, 2)} rad/s`)
+
+  // --- foot collider = exact OBB (pedestrians / ragdolls / cameras) --------
+  const fc = mk('sports')
+  fc.placeAt(3, 4, Math.PI / 4, flat)
+  const boxes = fc.updateFootBoxes()
+  const box = boxes[0]
+  const bnd = obbBounds(fc.p.obb)
+  check('car has one stable foot collider carrying the exact OBB',
+    boxes.length === 1 && !!box.obb && box.obb.hw === hw && box.obb.hl === hl &&
+    Math.abs(box.obb.cx - 3) < 1e-9 && Math.abs(box.obb.cz - 4) < 1e-9 &&
+    Math.abs(box.obb.yaw - Math.PI / 4) < 1e-9 &&
+    Math.abs(box.minX - bnd.minX) < 1e-9 && Math.abs(box.maxZ - bnd.maxZ) < 1e-9,
+    `obb hw=${box.obb?.hw} hl=${box.obb?.hl} yaw=${fmt(box.obb?.yaw ?? 0, 3)}`)
+  // Mid-side point inside the true OBB but the AABB corner must be outside
+  // (no oversized box corners).
+  const co = Math.cos(Math.PI / 4), si = Math.sin(Math.PI / 4)
+  const midWX = 3 + 0.99 * co + 0.1 * si, midWZ = 4 - 0.99 * si + 0.1 * co
+  check('foot collider hugs the rotated OBB (mid-side inside, AABB corner outside)',
+    colliderContainsXZ(box, midWX, midWZ) &&
+    !colliderContainsXZ(box, box.maxX - 0.01, box.maxZ - 0.01),
+    `mid-side inside=${colliderContainsXZ(box, midWX, midWZ)}, AABB corner inside=${colliderContainsXZ(box, box.maxX - 0.01, box.maxZ - 0.01)}`)
+  const probe = { x: 3 + 1.5 * co, z: 4 - 1.5 * si } // 0.5 m off the local +X side
+  const insideProbe = colliderContainsXZ(box, probe.x, probe.z)
+  const closest = { x: 0, z: 0 }
+  colliderClosestXZ(box, probe.x, probe.z, closest)
+  const sideDist = Math.hypot(probe.x - closest.x, probe.z - closest.z)
+  check('closest point on the rotated car side is exactly 0.50 m away',
+    !insideProbe && Math.abs(sideDist - 0.5) < 1e-6,
+    `distance ${fmt(sideDist, 4)} m, inside=${insideProbe}`)
+
+  // Walking into the car's mid-side: the old circle row let a pedestrian pass
+  // straight through the middle; the OBB stops them at the body side.
+  const ch = new Character('Walker', 0x2e7d6b, fc.footColliders, flat, null)
+  const startLx = 1.8, startLz = 0.1
+  const sx = 3 + startLx * co + startLz * si
+  const sz = 4 - startLx * si + startLz * co
+  ch.spawn(sx, sz, 0)
+  const wish = new THREE.Vector3(-co, 0, si) // walk toward the car side
+  for (let i = 0; i < 120; i++) ch.step(DT, wish, false, false)
+  const cdx = ch.position.x - 3, cdz = ch.position.z - 4
+  const endLx = cdx * co - cdz * si, endLz = cdx * si + cdz * co
+  const inCar = colliderContainsXZ(box, ch.position.x, ch.position.z)
+  check('pedestrian cannot walk through the rotated car mid-side',
+    !inCar && endLx > hw && endLx < hw + 0.6 && Math.abs(endLz - startLz) < 0.5,
+    `local x ${fmt(endLx, 2)} (side at ${hw}), inside=${inCar}`)
+
+  // Moving the car updates the same collider object (stable identity, no churn).
+  const boxRef = fc.footColliders[0]
+  fc.placeAt(-5, 7, 0, flat)
+  check('foot collider identity is stable and follows the car',
+    fc.footColliders[0] === boxRef && Math.abs(boxRef.obb.cx + 5) < 1e-9 && Math.abs(boxRef.obb.cz - 7) < 1e-9,
+    `centre (${fmt(boxRef.obb.cx, 2)}, ${fmt(boxRef.obb.cz, 2)})`)
+}
+
+// =========================================================================
 console.log('\n7. rollover + righting')
 // =========================================================================
 {
   const car = mk('suv')
-  car.placeAt(0, 0, 0, flat)
+  car.placeAt(-0.5, 0, 0, flat)
   car.engineOn = true
   car.speed = 26
-  const kerb = { minX: 0.55, maxX: 4, minZ: 12, maxZ: 16, height: 1.4, base: 0 }
+  car.p.vx = 10 // genuine side impact (old corner-clip geometry did this implicitly)
+  const kerb = { minX: 0.55, maxX: 4, minZ: -5, maxZ: 5, height: 1.4, base: 0 }
   for (let i = 0; i < 60 * 3 && !car.flipped; i++) {
     car.step(DT, { throttle: 1, steer: 0, handbrake: false }, [kerb], flat, asphalt)
   }

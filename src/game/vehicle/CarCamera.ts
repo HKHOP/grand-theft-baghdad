@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { CONFIG, CAR_SCALE } from '../config'
 import { rayBoxHit, SmoothFollow } from '../camera/ThirdPersonCamera'
+import { colliderExitXZ, colliderInside3D } from '../world/obb'
 import type { BoxCollider } from '../world/types'
 import type { Car } from './Car'
 
@@ -153,24 +154,16 @@ export class CarCamera {
     // Safety slide-out (see ThirdPersonCamera): centimetre push through the
     // nearest face for grazes; boom snap only when genuinely buried.
     for (const [hitT, b] of hits) {
-      const base = b.base ?? 0
-      if (camX > b.minX && camX < b.maxX && camY > base && camY < b.height && camZ > b.minZ && camZ < b.maxZ) {
-        const exits: Array<readonly [number, number, number]> = [
-          [camX - b.minX, 0, b.minX - 0.02],
-          [b.maxX - camX, 0, b.maxX + 0.02],
-          [camZ - b.minZ, 1, b.minZ - 0.02],
-          [b.maxZ - camZ, 1, b.maxZ + 0.02],
-        ]
-        exits.sort((a: readonly [number, number, number], c: readonly [number, number, number]) => a[0] - c[0])
-        if (exits[0][0] > 0.6) {
+      if (colliderInside3D(b, camX, camY, camZ)) {
+        const ex = colliderExitXZ(b, camX, camZ, 0.02)
+        if (ex.depth > 0.6) {
           this.boom = Math.max(CAM_MIN_BOOM, hitT - 0.25 * CAR_SCALE)
           camX = eyeX + dirX * this.boom
           camZ = eyeZ + dirZ * this.boom
           camY = eyeY + dirY * this.boom
-        } else if (exits[0][1] === 0) {
-          camX = exits[0][2]
         } else {
-          camZ = exits[0][2]
+          camX = ex.x
+          camZ = ex.z
         }
         break
       }

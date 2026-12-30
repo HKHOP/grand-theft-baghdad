@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { CONFIG, seatStandSpot, driverSeatIndex } from '../config'
 import type { Character } from '../character/Character'
 import type { BoxCollider } from '../world/types'
+import { obbContact } from '../world/obb'
 import { Car } from './Car'
 import { CarEntry } from './CarEntry'
 import { createCarModel, type CarRig } from './CarModel'
@@ -382,9 +383,13 @@ export class Cars {
     for (let i = 0; i < list.length; i++) {
       for (let j = i + 1; j < list.length; j++) {
         const a = list[i], b = list[j]
-        // Quick reject.
-        const dx0 = a.x - b.x, dz0 = a.z - b.z
-        const reach = (a.p.bodyLength + b.p.bodyLength) * 0.5 + 0.5
+        // Quick reject: bounding circles (the diagonal, not the length —
+        // perpendicular cars can touch corner-to-corner closer than L/2).
+        const oa = a.p.obb, ob = b.p.obb
+        const dx0 = oa.cx - ob.cx, dz0 = oa.cz - ob.cz
+        const ra = Math.hypot(a.p.bodyWidth, a.p.bodyLength) * 0.5
+        const rb = Math.hypot(b.p.bodyWidth, b.p.bodyLength) * 0.5
+        const reach = ra + rb + 0.1
         if (dx0 * dx0 + dz0 * dz0 > reach * reach) continue
         resolveCarPair(a, b)
       }
@@ -512,7 +517,7 @@ const EMPTY: ReadonlySet<BoxCollider> = new Set()
  * Returns the impulse magnitude (N·s), 0 when they are not touching.
  */
 export function resolveCarPair(a: Car, b: Car): number {
-  const res = carCarContact(a, b)
+  const res = obbContact(a.p.obb, b.p.obb)
   if (!res) return 0
   const { pen, nx, nz, px, pz } = res
   const wA = 1 / a.mass, wB = 1 / b.mass
@@ -543,41 +548,4 @@ export function resolveCarPair(a: Car, b: Car): number {
   return jImp
 }
 
-/** Deepest circle-vs-circle contact between two cars' footprint circles. */
-function carCarContact(a: Car, b: Car): { pen: number; nx: number; nz: number; px: number; pz: number } | null {
-  const ra = a.p.bodyWidth * 0.5, rb = b.p.bodyWidth * 0.5
-  const fa = footprintOffsets(a), fb = footprintOffsets(b)
-  const sa = Math.sin(a.yaw), ca = Math.cos(a.yaw)
-  const sb = Math.sin(b.yaw), cb = Math.cos(b.yaw)
-  let best: { pen: number; nx: number; nz: number; px: number; pz: number } | null = null
-  for (const oa of fa) {
-    const ax = a.x + sa * oa, az = a.z + ca * oa
-    for (const ob of fb) {
-      const bx = b.x + sb * ob, bz = b.z + cb * ob
-      const dx = ax - bx, dz = az - bz
-      const d = Math.hypot(dx, dz)
-      const pen = ra + rb - d
-      if (pen <= 0) continue
-      if (!best || pen > best.pen) {
-        const nx = d > 1e-5 ? dx / d : 0
-        const nz = d > 1e-5 ? dz / d : 1
-        best = {
-          pen, nx, nz,
-          px: bx + nx * rb, pz: bz + nz * rb,
-        }
-      }
-    }
-  }
-  return best
-}
 
-const footprintCache = new WeakMap<Car, number[]>()
-function footprintOffsets(car: Car): number[] {
-  let f = footprintCache.get(car)
-  if (!f) {
-    const p = car.p as unknown as { footprint?: number[] }
-    f = p.footprint ?? [-(car.p.bodyLength / 2 - car.p.bodyWidth / 2), 0, car.p.bodyLength / 2 - car.p.bodyWidth / 2]
-    footprintCache.set(car, f)
-  }
-  return f
-}

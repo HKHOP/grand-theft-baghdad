@@ -360,6 +360,14 @@ let glbBuilt = null
     Math.abs(size.y - 1.50 * CAR_SCALE) < 0.15,
     `${fmt(size.x, 2)} × ${fmt(size.y, 2)} × ${fmt(size.z, 2)} m (scale ${CAR_SCALE})`)
   check('sits on the ground plane', Math.abs(box.min.y) < 0.05, `lowest point y=${fmt(box.min.y)}`)
+  // Collision shape must be the true model box, including its centre offset.
+  const carGlb = new Car(rig)
+  const glbCenter = box.getCenter(new THREE.Vector3())
+  const glbObb = carGlb.p.obb
+  check('collision OBB matches the GLB bbox (half extents + centre offset)',
+    Math.abs(glbObb.hw * 2 - size.x) < 1e-6 && Math.abs(glbObb.hl * 2 - size.z) < 1e-6 &&
+    Math.abs(glbObb.cx - glbCenter.x) < 1e-6 && Math.abs(glbObb.cz - glbCenter.z) < 1e-6,
+    `obb ${fmt(glbObb.hw * 2, 3)} × ${fmt(glbObb.hl * 2, 3)} m, centre z ${fmt(glbObb.cz, 3)} (box ${fmt(glbCenter.z, 3)})`)
   check('every part casts + receives shadows',
     rig.root.getObjectsByProperty('castShadow', false).filter((o) => o.isMesh).length === 0)
 

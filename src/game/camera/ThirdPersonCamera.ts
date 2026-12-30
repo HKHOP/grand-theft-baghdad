@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { CONFIG } from '../config'
+import { colliderExitXZ, colliderInside3D } from '../world/obb'
 import type { BoxCollider } from '../world/types'
 
 /** Camera-relative wish direction for ANY yaw (local player or a remote
@@ -34,8 +35,9 @@ export class SmoothFollow {
   }
 }
 
-/** Nearest ray/AABB hit distance within [0, maxT], or Infinity if clear.
- *  Colliders are ground-based boxes: x/z footprint, 0..height. */
+/** Nearest ray/collider hit distance within [0, maxT], or Infinity if clear.
+ *  Colliders are ground-based boxes: x/z footprint (axis-aligned, or exact
+ *  oriented box when `obb` is set), base..height. */
 export function rayBoxHit(
   ox: number, oy: number, oz: number,
   dx: number, dy: number, dz: number,
@@ -44,9 +46,7 @@ export function rayBoxHit(
 ): number {
   const eps = 0.02 // small margin so the near plane never grazes a face
   const base = b.base ?? 0
-  const minX = b.minX - eps, maxX = b.maxX + eps
   const minY = base - eps, maxY = b.height + eps
-  const minZ = b.minZ - eps, maxZ = b.maxZ + eps
   let tmin = 0
   let tmax = maxT
   const slab = (o: number, d: number, lo: number, hi: number): boolean => {
@@ -58,9 +58,22 @@ export function rayBoxHit(
     if (t2 < tmax) tmax = t2
     return tmin <= tmax
   }
-  if (!slab(ox, dx, minX, maxX)) return Infinity
+  const o = b.obb
+  if (o) {
+    const c = Math.cos(o.yaw), s = Math.sin(o.yaw)
+    const rx = ox - o.cx, rz = oz - o.cz
+    const lx = rx * c - rz * s
+    const lz = rx * s + rz * c
+    const dlx = dx * c - dz * s
+    const dlz = dx * s + dz * c
+    if (!slab(lx, dlx, -o.hw - eps, o.hw + eps)) return Infinity
+    if (!slab(oy, dy, minY, maxY)) return Infinity
+    if (!slab(lz, dlz, -o.hl - eps, o.hl + eps)) return Infinity
+    return tmin
+  }
+  if (!slab(ox, dx, b.minX - eps, b.maxX + eps)) return Infinity
   if (!slab(oy, dy, minY, maxY)) return Infinity
-  if (!slab(oz, dz, minZ, maxZ)) return Infinity
+  if (!slab(oz, dz, b.minZ - eps, b.maxZ + eps)) return Infinity
   return tmin
 }
 
@@ -257,24 +270,16 @@ export class ThirdPersonCamera {
     // being fixed. Only a genuinely buried lens (>0.6 m from every face)
     // snaps the boom to the entry point.
     for (const [hitT, b] of hits) {
-      const base = b.base ?? 0
-      if (camX > b.minX && camX < b.maxX && camY > base && camY < b.height && camZ > b.minZ && camZ < b.maxZ) {
-        const exits: Array<readonly [number, number, number]> = [
-          [camX - b.minX, 0, b.minX - 0.02],
-          [b.maxX - camX, 0, b.maxX + 0.02],
-          [camZ - b.minZ, 1, b.minZ - 0.02],
-          [b.maxZ - camZ, 1, b.maxZ + 0.02],
-        ]
-        exits.sort((a: readonly [number, number, number], c: readonly [number, number, number]) => a[0] - c[0])
-        if (exits[0][0] > 0.6) {
+      if (colliderInside3D(b, camX, camY, camZ)) {
+        const ex = colliderExitXZ(b, camX, camZ, 0.02)
+        if (ex.depth > 0.6) {
           this.boom = Math.max(cfg.minBoom, hitT - cfg.collisionPad)
           camX = lookX + dirX * this.boom
           camY = eyeY + dirY * this.boom
           camZ = lookZ + dirZ * this.boom
-        } else if (exits[0][1] === 0) {
-          camX = exits[0][2]
         } else {
-          camZ = exits[0][2]
+          camX = ex.x
+          camZ = ex.z
         }
         break
       }

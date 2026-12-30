@@ -2,6 +2,16 @@
 import type { Terrain } from './terrain'
 
 
+/** Oriented rectangular footprint (rotation about Y). Local +X is the "left"
+ *  axis (cos yaw, -sin yaw), local +Z the "forward" axis (sin yaw, cos yaw) —
+ *  the same convention as cars. */
+export interface ObbFootprint {
+  cx: number; cz: number
+  /** Half extent along local +X (left) and local +Z (forward). */
+  hw: number; hl: number
+  yaw: number
+}
+
 export interface BoxCollider {
   minX: number; maxX: number; minZ: number; maxZ: number
   /** Top surface height in metres (world Y). Characters can stand on tops. */
@@ -13,6 +23,10 @@ export interface BoxCollider {
   kind?: 'building' | 'landmark' | 'prop' | 'stair' | 'bridge' | 'wall' | 'tree'
   /** Paint colour used by the procedural mesh builder. */
   color?: number
+  /** Optional rotated footprint (cars). When present minX/maxX/minZ/maxZ are
+   *  its tight bounding AABB (used for broadphase/map) and all collision tests
+   *  use the exact oriented box instead. */
+  obb?: ObbFootprint
 }
 
 export type RoadKind = 'highway' | 'ring' | 'arterial' | 'street' | 'alley' | 'bridge' | 'runway' | 'path'

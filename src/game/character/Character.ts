@@ -5,6 +5,10 @@ import { buildBodySegments, findWorstPenetration, type BodySegment } from './bod
 import { applySeatPose, makeSeatRig, type SeatPoseParams, type SeatRig } from './seatPose'
 import { Ragdoll } from './ragdoll'
 import { applyGetUpPose, sampleGetUp } from './getUpPose'
+import {
+  colliderClosestXZ, colliderContainsXZ, colliderToLocal,
+  type Vec2,
+} from '../world/obb'
 import type { BoxCollider } from '../world/types'
 
 export interface NetworkPose {
@@ -15,6 +19,8 @@ export interface NetworkPose {
   seated?: boolean
 }
 const _posePos = new THREE.Vector3()
+const _cLocal: Vec2 = { x: 0, z: 0 }
+const _cClosest: Vec2 = { x: 0, z: 0 }
 
 const P = CONFIG.player
 const V = CONFIG.world.bound
@@ -472,17 +478,24 @@ export class Character {
     let support = this.ground(x, z, refY)
     let cx = x, cz = z
     let margin = Math.min(V - Math.abs(x), V - Math.abs(z))
-    let rect = { minX: -V, maxX: V, minZ: -V, maxZ: V }
+    let rect: BoxCollider = { minX: -V, maxX: V, minZ: -V, maxZ: V, height: 0 }
     let onCollider = false
     for (const c of this.colliders) {
-      if (x >= c.minX && x <= c.maxX && z >= c.minZ && z <= c.maxZ && c.height > support && c.height <= refY + STEP) {
-        support = c.height
+      if (!colliderContainsXZ(c, x, z)) continue
+      if (!(c.height > support && c.height <= refY + STEP)) continue
+      support = c.height
+      const o = c.obb
+      if (o) {
+        cx = o.cx; cz = o.cz
+        colliderToLocal(c, x, z, _cLocal)
+        margin = Math.min(o.hw - Math.abs(_cLocal.x), o.hl - Math.abs(_cLocal.z))
+      } else {
         cx = (c.minX + c.maxX) / 2
         cz = (c.minZ + c.maxZ) / 2
         margin = Math.min(x - c.minX, c.maxX - x, z - c.minZ, c.maxZ - z)
-        rect = c
-        onCollider = true
       }
+      rect = c
+      onCollider = true
     }
     return { height: support, margin, cx, cz, rect, onCollider }
   }
@@ -594,6 +607,18 @@ export class Character {
       // distances handle diagonal movement correctly.
       const rayExit = (dx: number, dz: number) => {
         let t = Infinity
+        const o = info.rect.obb
+        if (o) {
+          const co = Math.cos(o.yaw), si = Math.sin(o.yaw)
+          const px = pos.x - o.cx, pz = pos.z - o.cz
+          const lx = px * co - pz * si, lz = px * si + pz * co
+          const dlx = dx * co - dz * si, dlz = dx * si + dz * co
+          if (dlx > 1e-4) t = Math.min(t, (o.hw - lx) / dlx)
+          else if (dlx < -1e-4) t = Math.min(t, (-o.hw - lx) / dlx)
+          if (dlz > 1e-4) t = Math.min(t, (o.hl - lz) / dlz)
+          else if (dlz < -1e-4) t = Math.min(t, (-o.hl - lz) / dlz)
+          return t
+        }
         if (dx > 1e-4) t = Math.min(t, (info.rect.maxX - pos.x) / dx)
         else if (dx < -1e-4) t = Math.min(t, (info.rect.minX - pos.x) / dx)
         if (dz > 1e-4) t = Math.min(t, (info.rect.maxZ - pos.z) / dz)
@@ -916,24 +941,51 @@ export class Character {
         const base = c.base ?? 0
         // Suspended boxes (bridge decks): a body underneath doesn't collide.
         if (base > 0.05 && center.y <= base) continue
-        const insideXZ =
-          center.x >= c.minX && center.x <= c.maxX && center.z >= c.minZ && center.z <= c.maxZ
-        if (insideXZ) {
+        const o = c.obb
+        if (colliderContainsXZ(c, center.x, center.z)) {
           if (!part.core || center.y >= c.height) continue
           // Core part buried in a box: eject through the nearest XZ face
-          const dL = center.x - (c.minX - part.r), dR = (c.maxX + part.r) - center.x
-          const dB = center.z - (c.minZ - part.r), dF = (c.maxZ + part.r) - center.z
-          const m = Math.min(dL, dR, dB, dF)
-          if (m === dL) { pos.x -= dL; appliedX -= dL; if (this.velocity.x > 0) { impact = Math.max(impact, this.velocity.x); this.velocity.x = 0 } }
-          else if (m === dR) { pos.x += dR; appliedX += dR; if (this.velocity.x < 0) { impact = Math.max(impact, -this.velocity.x); this.velocity.x = 0 } }
-          else if (m === dB) { pos.z -= dB; appliedZ -= dB; if (this.velocity.z > 0) { impact = Math.max(impact, this.velocity.z); this.velocity.z = 0 } }
-          else { pos.z += dF; appliedZ += dF; if (this.velocity.z < 0) { impact = Math.max(impact, -this.velocity.z); this.velocity.z = 0 } }
+          // (expanded by the part radius) — local-space faces for OBBs.
+          let pushX = 0, pushZ = 0
+          if (o) {
+            colliderToLocal(c, center.x, center.z, _cLocal)
+            const dL = (_cLocal.x + o.hw) + part.r
+            const dR = (o.hw - _cLocal.x) + part.r
+            const dB = (_cLocal.z + o.hl) + part.r
+            const dF = (o.hl - _cLocal.z) + part.r
+            const m = Math.min(dL, dR, dB, dF)
+            const co = Math.cos(o.yaw), si = Math.sin(o.yaw)
+            if (m === dL) { pushX = -co * dL; pushZ = si * dL }
+            else if (m === dR) { pushX = co * dR; pushZ = -si * dR }
+            else if (m === dB) { pushX = -si * dB; pushZ = -co * dB }
+            else { pushX = si * dF; pushZ = co * dF }
+          } else {
+            const dL = center.x - (c.minX - part.r), dR = (c.maxX + part.r) - center.x
+            const dB = center.z - (c.minZ - part.r), dF = (c.maxZ + part.r) - center.z
+            const m = Math.min(dL, dR, dB, dF)
+            if (m === dL) pushX = -dL
+            else if (m === dR) pushX = dR
+            else if (m === dB) pushZ = -dB
+            else pushZ = dF
+          }
+          pos.x += pushX; pos.z += pushZ
+          appliedX += pushX; appliedZ += pushZ
+          center.x += pushX; center.z += pushZ
+          const len = Math.hypot(pushX, pushZ)
+          if (len > 1e-6) {
+            const nx = pushX / len, nz = pushZ / len
+            const dot = this.velocity.x * nx + this.velocity.z * nz
+            if (dot < 0) {
+              impact = Math.max(impact, -dot)
+              this.velocity.x -= dot * nx
+              this.velocity.z -= dot * nz
+            }
+          }
           continue
         }
-        const closestX = clamp(center.x, c.minX, c.maxX)
+        colliderClosestXZ(c, center.x, center.z, _cClosest)
         const closestY = clamp(center.y, base, c.height)
-        const closestZ = clamp(center.z, c.minZ, c.maxZ)
-        const dx = center.x - closestX, dy = center.y - closestY, dz = center.z - closestZ
+        const dx = center.x - _cClosest.x, dy = center.y - closestY, dz = center.z - _cClosest.z
         const distSq = dx * dx + dy * dy + dz * dz
         if (distSq >= part.r * part.r || distSq < 1e-8) continue
         const dist = Math.sqrt(distSq)
@@ -981,31 +1033,73 @@ export class Character {
       // at the ledge) — from the nearest edge face, as long as the
       // feet are still below the top so landing hasn't taken over.
       let closestX: number, closestZ: number, nx: number, nz: number, distXZ = 0
-      const inside = pos.x >= c.minX && pos.x <= c.maxX && pos.z >= c.minZ && pos.z <= c.maxZ
-      if (inside) {
-        if (pos.y >= top - 0.05) continue
-        const dL = pos.x - c.minX, dR = c.maxX - pos.x, dB = pos.z - c.minZ, dF = c.maxZ - pos.z
-        const dEdge = Math.min(dL, dR, dB, dF)
-        if (dEdge > 0.35) continue
-        if (dEdge === dL) { closestX = c.minX; closestZ = pos.z; nx = -1; nz = 0 }
-        else if (dEdge === dR) { closestX = c.maxX; closestZ = pos.z; nx = 1; nz = 0 }
-        else if (dEdge === dB) { closestX = pos.x; closestZ = c.minZ; nx = 0; nz = -1 }
-        else { closestX = pos.x; closestZ = c.maxZ; nx = 0; nz = 1 }
+      const o = c.obb
+      if (o) {
+        const co = Math.cos(o.yaw), si = Math.sin(o.yaw)
+        const dx = pos.x - o.cx, dz = pos.z - o.cz
+        const lx = dx * co - dz * si
+        const lz = dx * si + dz * co
+        const inside = Math.abs(lx) <= o.hw && Math.abs(lz) <= o.hl
+        if (inside) {
+          if (pos.y >= top - 0.05) continue
+          const dL = lx + o.hw, dR = o.hw - lx, dB = lz + o.hl, dF = o.hl - lz
+          const dEdge = Math.min(dL, dR, dB, dF)
+          if (dEdge > 0.35) continue
+          let qlx = lx, qlz = lz, lnx = 0, lnz = 0
+          if (dEdge === dL) { qlx = -o.hw; lnx = -1 }
+          else if (dEdge === dR) { qlx = o.hw; lnx = 1 }
+          else if (dEdge === dB) { qlz = -o.hl; lnz = -1 }
+          else { qlz = o.hl; lnz = 1 }
+          closestX = o.cx + qlx * co + qlz * si
+          closestZ = o.cz - qlx * si + qlz * co
+          nx = lnx * co + lnz * si
+          nz = -lnx * si + lnz * co
+        } else {
+          const qlx = clamp(lx, -o.hw, o.hw), qlz = clamp(lz, -o.hl, o.hl)
+          closestX = o.cx + qlx * co + qlz * si
+          closestZ = o.cz - qlx * si + qlz * co
+          const ddx = pos.x - closestX, ddz = pos.z - closestZ
+          distXZ = Math.hypot(ddx, ddz)
+          if (distXZ < 0.05 || distXZ > 0.62) continue
+          nx = ddx / distXZ; nz = ddz / distXZ
+        }
       } else {
-        closestX = clamp(pos.x, c.minX, c.maxX)
-        closestZ = clamp(pos.z, c.minZ, c.maxZ)
-        const dx = pos.x - closestX, dz = pos.z - closestZ
-        distXZ = Math.hypot(dx, dz)
-        if (distXZ < 0.05 || distXZ > 0.62) continue
-        nx = dx / distXZ; nz = dz / distXZ
+        const inside = pos.x >= c.minX && pos.x <= c.maxX && pos.z >= c.minZ && pos.z <= c.maxZ
+        if (inside) {
+          if (pos.y >= top - 0.05) continue
+          const dL = pos.x - c.minX, dR = c.maxX - pos.x, dB = pos.z - c.minZ, dF = c.maxZ - pos.z
+          const dEdge = Math.min(dL, dR, dB, dF)
+          if (dEdge > 0.35) continue
+          if (dEdge === dL) { closestX = c.minX; closestZ = pos.z; nx = -1; nz = 0 }
+          else if (dEdge === dR) { closestX = c.maxX; closestZ = pos.z; nx = 1; nz = 0 }
+          else if (dEdge === dB) { closestX = pos.x; closestZ = c.minZ; nx = 0; nz = -1 }
+          else { closestX = pos.x; closestZ = c.maxZ; nx = 0; nz = 1 }
+        } else {
+          closestX = clamp(pos.x, c.minX, c.maxX)
+          closestZ = clamp(pos.z, c.minZ, c.maxZ)
+          const dx = pos.x - closestX, dz = pos.z - closestZ
+          distXZ = Math.hypot(dx, dz)
+          if (distXZ < 0.05 || distXZ > 0.62) continue
+          nx = dx / distXZ; nz = dz / distXZ
+        }
       }
       if (-(fx * nx + fz * nz) < 0.45) continue // must face the wall
       const relTop = top - pos.y
       if (relTop < 0.05 || relTop > 2.3) continue // out of reach
       let toX = closestX - nx * 0.55
       let toZ = closestZ - nz * 0.55
-      if (c.minX + 0.45 <= c.maxX - 0.45) toX = clamp(toX, c.minX + 0.45, c.maxX - 0.45)
-      if (c.minZ + 0.45 <= c.maxZ - 0.45) toZ = clamp(toZ, c.minZ + 0.45, c.maxZ - 0.45)
+      if (o) {
+        const co = Math.cos(o.yaw), si = Math.sin(o.yaw)
+        const dx = toX - o.cx, dz = toZ - o.cz
+        let lx = dx * co - dz * si, lz = dx * si + dz * co
+        if (o.hw >= 0.45) lx = clamp(lx, -o.hw + 0.45, o.hw - 0.45)
+        if (o.hl >= 0.45) lz = clamp(lz, -o.hl + 0.45, o.hl - 0.45)
+        toX = o.cx + lx * co + lz * si
+        toZ = o.cz - lx * si + lz * co
+      } else {
+        if (c.minX + 0.45 <= c.maxX - 0.45) toX = clamp(toX, c.minX + 0.45, c.maxX - 0.45)
+        if (c.minZ + 0.45 <= c.maxZ - 0.45) toZ = clamp(toZ, c.minZ + 0.45, c.maxZ - 0.45)
+      }
       const score = distXZ + relTop * 0.1
       if (!best || score < best.score) best = { top, x: toX, z: toZ, inX: -nx, inZ: -nz, grabX: closestX, grabZ: closestZ, score }
     }
@@ -1041,19 +1135,45 @@ export class Character {
     const c = info.rect
     if (!info.onCollider || support <= 0.05) return false
     // Entry edge = nearest edge of the supporting rectangle (just crossed)
-    const dL = pos.x - c.minX, dR = c.maxX - pos.x, dB = pos.z - c.minZ, dF = c.maxZ - pos.z
-    const dEdge = Math.min(dL, dR, dB, dF)
-    if (dEdge > 0.45) return false // already deep inside the footprint: normal landing
+    const o = c.obb
     let nx = 0, nz = 0, gx = pos.x, gz = pos.z
-    if (dEdge === dL) { nx = 1; gx = c.minX; gz = clamp(pos.z, c.minZ, c.maxZ) }
-    else if (dEdge === dR) { nx = -1; gx = c.maxX; gz = clamp(pos.z, c.minZ, c.maxZ) }
-    else if (dEdge === dB) { nz = 1; gz = c.minZ; gx = clamp(pos.x, c.minX, c.maxX) }
-    else { nz = -1; gz = c.maxZ; gx = clamp(pos.x, c.minX, c.maxX) }
+    let tx: number, tz: number
+    if (o) {
+      const co = Math.cos(o.yaw), si = Math.sin(o.yaw)
+      const dx = pos.x - o.cx, dz = pos.z - o.cz
+      const lx = dx * co - dz * si, lz = dx * si + dz * co
+      const dL = lx + o.hw, dR = o.hw - lx, dB = lz + o.hl, dF = o.hl - lz
+      const dEdge = Math.min(dL, dR, dB, dF)
+      if (dEdge > 0.45) return false
+      let qlx = lx, qlz = lz, lnx = 0, lnz = 0
+      if (dEdge === dL) { lnx = 1; qlx = -o.hw; qlz = clamp(lz, -o.hl, o.hl) }
+      else if (dEdge === dR) { lnx = -1; qlx = o.hw; qlz = clamp(lz, -o.hl, o.hl) }
+      else if (dEdge === dB) { lnz = 1; qlz = -o.hl; qlx = clamp(lx, -o.hw, o.hw) }
+      else { lnz = -1; qlz = o.hl; qlx = clamp(lx, -o.hw, o.hw) }
+      nx = lnx * co + lnz * si
+      nz = -lnx * si + lnz * co
+      gx = o.cx + qlx * co + qlz * si
+      gz = o.cz - qlx * si + qlz * co
+      const insetX = Math.min(0.32, o.hw * 0.6)
+      const insetZ = Math.min(0.32, o.hl * 0.6)
+      const tlx = clamp(lx + lnx * 0.3, -o.hw + insetX, o.hw - insetX)
+      const tlz = clamp(lz + lnz * 0.3, -o.hl + insetZ, o.hl - insetZ)
+      tx = o.cx + tlx * co + tlz * si
+      tz = o.cz - tlx * si + tlz * co
+    } else {
+      const dL = pos.x - c.minX, dR = c.maxX - pos.x, dB = pos.z - c.minZ, dF = c.maxZ - pos.z
+      const dEdge = Math.min(dL, dR, dB, dF)
+      if (dEdge > 0.45) return false // already deep inside the footprint: normal landing
+      if (dEdge === dL) { nx = 1; gx = c.minX; gz = clamp(pos.z, c.minZ, c.maxZ) }
+      else if (dEdge === dR) { nx = -1; gx = c.maxX; gz = clamp(pos.z, c.minZ, c.maxZ) }
+      else if (dEdge === dB) { nz = 1; gz = c.minZ; gx = clamp(pos.x, c.minX, c.maxX) }
+      else { nz = -1; gz = c.maxZ; gx = clamp(pos.x, c.minX, c.maxX) }
+      const insetX = Math.min(0.32, (c.maxX - c.minX) * 0.3)
+      const insetZ = Math.min(0.32, (c.maxZ - c.minZ) * 0.3)
+      tx = clamp(pos.x + nx * 0.3, c.minX + insetX, c.maxX - insetX)
+      tz = clamp(pos.z + nz * 0.3, c.minZ + insetZ, c.maxZ - insetZ)
+    }
     const climb = support - Math.min(prevY, pos.y)
-    const insetX = Math.min(0.32, (c.maxX - c.minX) * 0.3)
-    const insetZ = Math.min(0.32, (c.maxZ - c.minZ) * 0.3)
-    const tx = clamp(pos.x + nx * 0.3, c.minX + insetX, c.maxX - insetX)
-    const tz = clamp(pos.z + nz * 0.3, c.minZ + insetZ, c.maxZ - insetZ)
     const yaw = Math.atan2(nx, nz)
     this.mantle = {
       t: 0, dur: clamp(0.28 + climb * 0.34, 0.3, 0.52),
@@ -1415,7 +1535,7 @@ export class Character {
         let aheadG = this.supportHeightAt(aheadX, aheadZ, footG)
         if (aheadG === 0 && footG > 0) {
           const overTaller = this.colliders.some((c) =>
-            aheadX >= c.minX && aheadX <= c.maxX && aheadZ >= c.minZ && aheadZ <= c.maxZ && c.height > footG)
+            colliderContainsXZ(c, aheadX, aheadZ) && c.height > footG)
           if (overTaller) aheadG = footG
         }
         // Lookahead may only RAISE the foot (stepping onto a higher tread),

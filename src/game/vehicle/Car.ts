@@ -49,9 +49,12 @@ export class Car {
     this.type = vehicleType(def.type)
     const bb = new THREE.Box3().setFromObject(rig.root)
     const sz = bb.getSize(new THREE.Vector3())
+    const center = bb.getCenter(new THREE.Vector3())
     const halfW = Number.isFinite(sz.x) && sz.x > 0.5 ? sz.x / 2 : 1.0
     const halfL = Number.isFinite(sz.z) && sz.z > 1 ? sz.z / 2 : 2.4
     const bodyH = Number.isFinite(sz.y) && sz.y > 0.5 ? sz.y : 1.45
+    const centerX = Number.isFinite(center.x) ? center.x : 0
+    const centerZ = Number.isFinite(center.z) ? center.z : 0
 
     // Wheel geometry: measured from the model where we can, else the model's
     // declared axle/track (models whose wheels are baked into the body mesh).
@@ -73,7 +76,7 @@ export class Car {
       { lx: -hw, lz: -hb, radius, front: false },
     ]
     this.p = new CarPhysics(this.type.handling, wheels, {
-      halfWidth: halfW, halfLength: halfL, bodyHeight: bodyH,
+      halfWidth: halfW, halfLength: halfL, bodyHeight: bodyH, centerX, centerZ,
     })
     this.doorsOpen = new Array(rig.def.doors.length).fill(0)
     this.resetDoors()
