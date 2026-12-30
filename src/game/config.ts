@@ -513,6 +513,13 @@ export const CONFIG = {
     },
     // Camera while driving (chase framing).
     steerWheelGain: 2.4, // steering-wheel (and hand) turn per radian of road-wheel angle
+    // Tyre marks left on the road while a car slides (see vehicle/SkidMarks).
+    skidMarks: {
+      life: 5, // seconds a mark lasts before it has faded out completely
+      width: 0.2, // mark width across the tyre (m)
+      lift: 0.02, // height above the contact patch (m) — no z-fighting
+      skidMin: 0.18, // wheel slide (0..1) below which no mark is laid
+    },
     camDistance: 7.2 * CAR_SCALE,
     camPitch: 0.24,
     camEye: 1.15 * CAR_SCALE,

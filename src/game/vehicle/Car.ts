@@ -93,6 +93,8 @@ export class Car {
   }
   /** Front/rear wheel slip (0..1) — tyre smoke / skid marks. */
   get wheelSkid() { return this.p.wheelStates.map((w) => w.skid) }
+  /** Per-wheel world contact patch (x/z/groundY/contact/skid) — skid marks. */
+  get wheelContacts() { return this.p.wheelStates }
   get steerAngle() { return this.p.steerAngle }
   set steerAngle(v: number) { this.p.steerAngle = v }
   get engineOn(): boolean { return this.p.engineOn }

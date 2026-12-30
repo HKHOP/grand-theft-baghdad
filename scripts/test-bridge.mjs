@@ -82,6 +82,12 @@ const ground = (x, z, refY = Infinity) => {
   const deck = bridgeDeckAt(x, z, refY)
   return deck > base ? deck : base
 }
+// Same surfaceKindAt as World.ts (a deck is a road, not the river under it).
+const surfaceKindAt = (x, z, y) => {
+  if (y !== undefined && bridgeDeckAt(x, z, y) > groundAt(terrain, x, z) + 0.4) return 'asphalt'
+  if (terrain.meshHeightAt(x, z) < -0.35) return 'water'
+  return net.liftAt(x, z) > 0 ? 'asphalt' : 'sand'
+}
 
 // --- stacked decks: a body on a lower span must not fall through it -------
 let stackedBroken = 0
@@ -217,7 +223,7 @@ let peakAir = 0
 let airFrames = 0
 let maxImpact = 0, hits = 0
 for (let i = 0; i < 60 * 14; i++) {
-  car.step(DT, { throttle: 1, steer: steerTo(), handbrake: false }, cols, ground)
+  car.step(DT, { throttle: 1, steer: steerTo(), handbrake: false }, cols, ground, surfaceKindAt)
   steps++
   minSpeed = Math.min(minSpeed, car.speed)
   if (car.speed < 4) stalls++
@@ -227,7 +233,8 @@ for (let i = 0; i < 60 * 14; i++) {
     console.log(`  t=${(i * DT).toFixed(2)} x=${car.x.toFixed(1)} z=${car.z.toFixed(1)} ` +
       `y=${car.y.toFixed(2)} surface=${ground(car.x, car.z).toFixed(2)} ` +
       `deck=${bridgeDeckAt(car.x, car.z, car.y) === -Infinity ? 'off' : bridgeDeckAt(car.x, car.z, car.y).toFixed(2)} ` +
-      `v=${(car.speed * 3.6).toFixed(0)} km/h${car.airborne ? ' AIR' : ''} roll=${(car.rollAngle * 57.3).toFixed(0)} vy=${car.p.vy.toFixed(1)}${car.flipped ? ' FLIPPED' : ''}`)
+      `v=${(car.speed * 3.6).toFixed(0)} km/h${car.airborne ? ' AIR' : ''} roll=${(car.rollAngle * 57.3).toFixed(0)} vy=${car.p.vy.toFixed(1)}${car.flipped ? ' FLIPPED' : ''}` +
+      ` surf=${car.surface} skid=${car.skid.toFixed(2)}`)
   }
 }
 console.log(`bridge hits: ${hits}, max impact ${maxImpact.toFixed(1)} m/s`)

@@ -249,6 +249,26 @@ console.log('car chase camera')
   const eased = drive(new CarCamera())
   // An unsmoothed chase camera jumps 20 m/s ÷ 60 Hz = 0.33 m on sim ticks.
   ok(eased < 0.03, `car chase position steps evenly between sim ticks (max jerk ${eased.toFixed(4)} m vs 0.33 m raw)`)
+
+  // Ground collision: dragging the camera down (looking up) must never push
+  // the lens under the road / terrain.
+  {
+    const hill = (x, z) => 2 + Math.sin(x * 0.1) * 1.5 // rolling ground 0.5 .. 3.5 m
+    const gc = new CarCamera((x, z) => hill(x, z))
+    const c2 = { x: 0, y: 2, z: 0, yaw: Math.PI, speed: 0 }
+    gc.snap(c2)
+    gc.pitch = -0.5 // user drags the camera as low as it goes
+    let worst = Infinity, worstUnder = 0
+    for (let i = 0; i < 120; i++) {
+      c2.x += 0.4
+      gc.update(camera, c2, DT, [], new Set())
+      const g = hill(camera.position.x, camera.position.z)
+      worst = Math.min(worst, camera.position.y - g)
+      worstUnder = Math.max(worstUnder, g - camera.position.y)
+    }
+    ok(worst > 0.25, `car lens stays above the ground (min ${worst.toFixed(2)} m clearance)`)
+    ok(worstUnder < 0.01, `never dips underground (max ${worstUnder.toFixed(3)} m below)`)
+  }
 }
 
 fs.rmSync(outDir, { recursive: true, force: true })

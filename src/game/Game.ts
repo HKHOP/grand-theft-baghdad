@@ -22,6 +22,7 @@ import { PauseMenu, type PauseFrame } from './hud/PauseMenu'
 import { zoneNameAt } from './world/zones'
 import { Cars } from './vehicle/Cars'
 import { CarCamera } from './vehicle/CarCamera'
+import { SkidMarks } from './vehicle/SkidMarks'
 import { preloadCarModel } from './vehicle/CarModel'
 import type { GameHandle, GameSessionOptions, Quality } from '../shared/session'
 
@@ -150,7 +151,10 @@ export function createGame(
   // async (and already warm from preloadWorld) so the world paints first.
   const cars = new Cars({ scene, colliders, ground, surface: world.surfaceKindAt })
   void cars.load()
-  const carCam = new CarCamera()
+  const skidMarks = new SkidMarks(scene)
+  // The chase camera collides with the ground too (terrain + bridge deck the
+  // car is on), so a low or upward look can never push the lens underground.
+  const carCam = new CarCamera((x, z, refY) => ground(x, z, refY))
   /** World point the camera/HUD/streamer follow: the car we're in, else us. */
   const focus = new THREE.Vector3()
   const updateFocus = () => {
@@ -741,6 +745,8 @@ export function createGame(
 
     // Car audio follows the cars every render frame (smooth panning).
     carAudio.update(dt, cars)
+    // Tyre marks: laid under sliding wheels, faded out after a few seconds.
+    skidMarks.update(dt, cars)
     touch?.setDriving(cars.isDriving)
 
     // Vehicle prompt: only when there is something to get into / out of.
@@ -806,6 +812,7 @@ export function createGame(
       local.onFootstep = null
       carAudio.dispose()
       sfx.dispose()
+      skidMarks.dispose()
       cars.dispose(scene)
       local.dispose(scene)
       peers.forEach((p) => p.char.dispose(scene))

@@ -711,7 +711,7 @@ export class CarPhysics {
     this.slipAngle = absU > 0.5 ? Math.atan2(v, absU) : 0
     this.odo += Math.hypot(this.vx, this.vz) * dt
     this.wheelSpin = this.wheels[2].spinAngle
-    this.surface = env.surface(this.x, this.z)
+    this.surface = env.surface(this.x, this.z, this.y)
   }
 
   /** Ground height under a point, respecting the current body height. */
