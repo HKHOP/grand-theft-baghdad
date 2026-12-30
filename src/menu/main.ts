@@ -201,13 +201,18 @@ async function startGame(mode: GameMode, code?: string) {
   setStatus('')
   try {
     // Staged progress over the real load: fetch chunk → build world → ready.
+    let t0 = Date.now()
     const mod = await import('../game/Game')
+    console.log(`[perf] game chunk import+eval: ${Date.now() - t0} ms`)
     setLoad(55, 'Loading Baghdad’s streets…')
+    t0 = Date.now()
     await mod.preloadWorld()
+    console.log(`[perf] preloadWorld: ${Date.now() - t0} ms`)
     setLoad(70, 'Building the streets…')
     await nextFrame()
     gameRoot.hidden = false
     menuEl.hidden = true
+    const tCreate = Date.now()
     game = mod.createGame(gameRoot, {
       mode,
       code,
@@ -218,6 +223,7 @@ async function startGame(mode: GameMode, code?: string) {
       onExit: backToMenu,
       onError: (msg) => { backToMenu(); setStatus(msg, true) },
     })
+    console.log(`[perf] createGame: ${Date.now() - tCreate} ms`)
     setLoad(100, mode === 'join' ? 'Entering Baghdad…' : 'Welcome to Baghdad')
     await wait(380) // let the bar land on 100% before revealing the game
     loader.hidden = true

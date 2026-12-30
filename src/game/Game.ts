@@ -51,6 +51,19 @@ interface PeerState {
  * Play / Host / Join. dispose() tears everything down (RAF, listeners,
  * GPU resources, HUD, network) so returning to the menu frees the frame.
  */
+/**
+ * Frame-stall watchdog. Anything that blocks the main thread for longer than
+ * this is logged with the phase it happened in, so a "the game froze" report
+ * points at the work instead of needing a profiler. Cheap: one Date.now() per
+ * instrumented phase, and only the outliers print.
+ */
+const STALL_MS = 120
+const stall = (label: string, t0: number) => {
+  const ms = Date.now() - t0
+  if (ms >= STALL_MS) console.warn(`[perf] ${label} blocked the main thread for ${ms} ms`)
+  return ms
+}
+
 /** Fetch + parse the OSM road network before the world is built. */
 export async function preloadWorld(): Promise<void> {
   await Promise.all([loadRoadNetwork(), loadBuildingNetwork(), loadPlaceIndex(), preloadCarModel()])
@@ -103,10 +116,14 @@ export function createGame(
   composer.addPass(ssaoPass)
   composer.addPass(new OutputPass())
   const renderFrame = () => {
+    const t0 = Date.now()
     if (quality === 'high') composer.render()
     else renderer.render(scene, camera)
+    stall('frame render', t0)
   }
+  const _tWorld = Date.now()
   const world = buildWorld(scene, { shadows: quality !== 'performance', quality })
+  stall('buildWorld', _tWorld)
   const { colliders, map } = world
   const ground = world.ground
 
@@ -145,9 +162,11 @@ export function createGame(
   // --- Player + peers ---------------------------------------------------
   // Water body for swimming: the Tigris surface + the depth over its bed.
   const water = { level: world.waterLevel, depth: world.waterDepthAt }
+  const _tLocal = Date.now()
   const local = new Character(options.playerName, 0x2e7d6b, colliders, ground, water)
   local.spawn(map.spawn.x, map.spawn.z, map.spawn.yaw)
   scene.add(local.group)
+  stall('local character build', _tLocal)
 
   // --- Vehicles ---------------------------------------------------------
   // One shared Hellcat GLB, one car per CONFIG.car.spawns entry. Loading is
@@ -181,6 +200,7 @@ export function createGame(
 
   const peers = new Map<string, PeerState>() // host: simulated here · client: remote puppets
   const addPeerChar = (id: string, name: string) => {
+    const _tPeer = Date.now()
     const char = new Character(name || 'Player', colorForId(id), colliders, ground, water)
     // Every player starts at the same spawn (clients spawn their local body
     // there too); an offset here made the host simulate the client metres
@@ -196,6 +216,7 @@ export function createGame(
       input: { moveX: 0, moveZ: 0, camYaw: map.spawn.yaw, camPitch: CONFIG.camera.pitch, run: false, jump: false, jumpHeld: false },
     })
     updatePlayersHud()
+    stall(`addPeerChar(${id})`, _tPeer)
     return peers.get(id)!
   }
   const removePeerChar = (id: string) => {
@@ -408,6 +429,7 @@ export function createGame(
       },
       // Client side
       onSnapshot: (snap) => {
+        const _tSnap = Date.now()
         // Vehicles first: the players' seated state depends on where they are.
         if (snap.cars) cars.applyNet(snap.cars)
         const seen = new Set<string>()
@@ -451,6 +473,7 @@ export function createGame(
           }
         }
         firstSnapshot = false
+        stall('snapshot apply (client)', _tSnap)
       },
     })
   }
@@ -779,8 +802,10 @@ export function createGame(
     // ~1 Hz, and this way one wake-up still advances the whole second at
     // real speed instead of slipping into slow motion.
     let steps = 0
+    const _tPump = Date.now()
     while (simAcc >= SIM_STEP && steps < 60) { simAcc -= SIM_STEP; simulate(SIM_STEP); steps++ }
     if (steps >= 60) simAcc = 0
+    if (steps > 0) stall(`simulate x${steps}${elapsed > 0.25 ? ` (catch-up after a ${(elapsed * 1000).toFixed(0)} ms gap)` : ''}`, _tPump)
   }
   // Timer backup: rAF stops when the window is hidden or occluded, timers
   // keep running — this is what keeps a backgrounded host in sync.
@@ -801,7 +826,9 @@ export function createGame(
       peerFocus.push({ x: _peerPos.x, z: _peerPos.z })
     }
     updateFocus()
+    const _tWup = Date.now()
     world.update(focus.x, focus.z, peerFocus)
+    stall('world.update (chunk streaming)', _tWup)
 
     // Camera: chase the car while aboard, the character on foot. The
     // hand-off carries the look direction across so the view never whips.
@@ -815,8 +842,10 @@ export function createGame(
       snapCam = true
     }
     wasInCar = inCarView
+    const _tCam = Date.now()
     if (inCarView) carCam.update(camera, car!, dt, colliders, cars.boxesOf(car))
     else cam.update(camera, local.position, dt, snapCam)
+    stall('camera update', _tCam)
     // Client-only visual: when the on-foot boom collapses inside the avatar
     // (no room behind in a tight spot), hide OUR mesh so the lens never sits
     // inside it. Other players still see us normally; nothing is networked.
