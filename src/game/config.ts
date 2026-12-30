@@ -485,6 +485,49 @@ export const CONFIG = {
   // from the mesh (bounds of the door / steering / seat / start button),
   // so re-measure with scripts/measure-car.mjs if the GLB is ever swapped.
   car: {
+    // --- crash health (vehicle/carHealth.ts) ------------------------------
+    // A crash is judged by its speed (km/h along the contact normal). Every
+    // hit dents the body; the bands below decide what else breaks.
+    health: {
+      mediumKmh: 30, // over this: a bigger dent + some structural damage
+      heavyKmh: 60, // over this: big deform, engine trouble, smoke, fire risk
+      severeKmh: 100, // over this: huge deform, dead engine, fire/explosion risk
+      // Structural damage added per hit (0..1 accumulated).
+      lightDamage: 0.03,
+      mediumDamage: 0.09,
+      heavyDamage: 0.24,
+      severeDamage: 0.5,
+      // Accumulated damage thresholds.
+      smokeAt: 0.28, // starts smoking (light smoke)
+      misfireAt: 0.5, // misfiring: rough idle, more smoke
+      engineFailAt: 0.62, // the engine may give up on its own
+      fireAt: 0.72, // catches fire
+      explodeAt: 0.92, // this much damage blows it on the next hit
+      // Per-hit chances (0..1).
+      heavyEngineFail: 0.35,
+      heavyFire: 0.12,
+      heavyExplode: 0.04,
+      severeEngineFail: 1, // >100 km/h always kills the engine
+      severeFire: 0.5,
+      severeExplode: 0.22,
+      fuseSeconds: 6, // a burning car blows after this long
+      // How much of the engine's power survives each stage — only trimmed a
+      // little: a hurt car should feel hurt, not undrivable.
+      smokePower: 0.92,
+      misfirePower: 0.8,
+      failedPower: 0.55,
+    },
+    // --- explosion (CarFx + Cars) -----------------------------------------
+    explosion: {
+      radius: 11, // m: everyone inside this dies (GTA: no half measures)
+      carRadius: 18, // m: cars inside take damage
+      carDamage: 0.7, // structural damage dealt to those cars
+      push: 16, // m/s shove on anything nearby
+      shake: 1.1, // camera shake strength at the centre
+      flashSeconds: 0.22, // light flash decay
+      fireballSeconds: 1.15, // how long the fireball lives
+      smokeSeconds: 9, // the smoke column lingers
+    },
     // --- crash deformation (vehicle/deform.ts) ---------------------------
     // A hit dents the panel around the contact point and hurts the driver.
     deform: {
@@ -492,6 +535,11 @@ export const CONFIG = {
       radius: 0.85, // m: falloff radius of one dent around the contact
       depthPerImpact: 0.022, // m of dent per m/s of impact speed
       maxDepth: 0.38, // m: a vertex never leaves the original shape further
+      // Band multipliers on the dent depth: a >100 km/h hit crumples the
+      // whole nose, a 40 km/h scrape leaves a bruise.
+      mediumScale: 1.15,
+      heavyScale: 1.7,
+      severeScale: 2.6,
       hitHeight: 0.55, // m above the car's origin where the contact is placed
     },
     // --- getting in ------------------------------------------------------

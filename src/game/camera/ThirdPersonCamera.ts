@@ -157,6 +157,9 @@ export class ThirdPersonCamera {
    * local avatar mesh while this is set — a client-side visual, never sent.
    */
   characterHidden = false
+  /** Explosion shake amount (0 = still); decays by `shakeDecay` per second. */
+  private shake = 0
+  private shakeDecay = 2.6
   /**
    * 0…1 death-camera blend (hud/DeathScreen): GTA pulls back and looks down
    * on the body while the world slows. Scales the boom and tilts the pitch.
@@ -326,6 +329,23 @@ export class ThirdPersonCamera {
     this.pos.set(camX, camY, camZ)
     this.look.set(lookX, aimY, lookZ)
     camera.position.copy(this.pos)
+    // Explosion shake: a decaying positional + roll jitter added on top of the
+    // solved pose (never fed back into the easing, so it cannot accumulate).
+    if (this.shake > 0.001) {
+      const s = this.shake
+      const t = performance.now() * 0.001
+      camera.position.x += Math.sin(t * 71.3) * 0.16 * s
+      camera.position.y += Math.sin(t * 93.7) * 0.13 * s
+      camera.position.z += Math.sin(t * 84.1) * 0.16 * s
+      this.shake = Math.max(0, s - this.shakeDecay * dt)
+    }
     camera.lookAt(this.look)
+    if (this.shake > 0.001) camera.rotation.z += Math.sin(performance.now() * 0.061) * 0.02 * this.shake
+  }
+
+  /** Add camera shake (an explosion nearby). Decays by itself. */
+  addShake(amount: number) {
+    if (amount <= 0) return
+    this.shake = Math.min(2.5, this.shake + amount)
   }
 }

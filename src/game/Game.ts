@@ -20,6 +20,7 @@ import { Hud, type HudPeerBlip } from './hud/Hud'
 import { DeathScreen } from './hud/DeathScreen'
 import wastedUrl from './assets/wasted.mp3?url'
 import { createSfx } from './audio/Sfx'
+import { BIG_EXPLOSIONS, SMALL_EXPLOSIONS, ALL_EXPLOSION_URLS } from './audio/explosionSounds'
 import { CarAudio } from './audio/CarAudio'
 import { PauseMenu, type PauseFrame } from './hud/PauseMenu'
 import { Gps } from './hud/Gps'
@@ -183,6 +184,30 @@ export function createGame(
       const victim = id === 'host' ? local : peers.get(id)?.char
       victim?.health.damageCrash(impact)
     },
+    // A car caught fire: the small pop that comes before the blaze.
+    onFire: (x, y, z) => {
+      const clip = SMALL_EXPLOSIONS[0]
+      sfx.playAt(clip.url, x, y, z, { gain: clip.gain, offset: clip.offset, dur: clip.dur, ref: 6, max: 120 })
+    },
+    // A car blew up: the blast kills everyone inside the radius outright and
+    // shakes the camera.
+    onExplode: (x, y, z) => {
+      const clip = BIG_EXPLOSIONS[(Math.random() * BIG_EXPLOSIONS.length) | 0]
+      sfx.playAt(clip.url, x, y, z, {
+        gain: clip.gain, offset: clip.offset, dur: clip.dur, ref: 12, max: 220, rolloff: 0.9,
+      })
+      const R = CONFIG.car.explosion.radius
+      for (const c of [local, ...[...peers.values()].map((p) => p.char)]) {
+        c.group.getWorldPosition(_blastPos)
+        if (Math.hypot(_blastPos.x - x, _blastPos.z - z) <= R) {
+          c.health.kill()
+          c.goRagdoll((_blastPos.x - x) * 0.8, 9, (_blastPos.z - z) * 0.8)
+        }
+      }
+      const d = Math.hypot(local.position.x - x, local.position.z - z)
+      cam.addShake(CONFIG.car.explosion.shake * Math.max(0, 1 - d / 70))
+      carCam.addShake(CONFIG.car.explosion.shake * Math.max(0, 1 - d / 70))
+    },
   })
   void cars.load()
   const skidMarks = new SkidMarks(scene)
@@ -203,7 +228,7 @@ export function createGame(
   // *is* the gesture (Play / Host / Join click).
   const sfx = createSfx()
   sfx.start()
-  sfx.preload([wastedUrl]) // the death sting is decoded before it is needed
+  sfx.preload([wastedUrl, ...ALL_EXPLOSION_URLS]) // decoded before they are needed
   local.onFootstep = (speed) =>
     sfx.footstep(world.surfaceAt(local.position.x, local.position.z, local.position.y), speed,
       local.position.x, local.position.y, local.position.z)
@@ -543,6 +568,7 @@ export function createGame(
   const audDir = new THREE.Vector3()
   const blipBuf: HudPeerBlip[] = []
   const _peerPos = new THREE.Vector3()
+  const _blastPos = new THREE.Vector3()
 
   const onResize = () => {
     const w = container.clientWidth, h = container.clientHeight

@@ -4,6 +4,7 @@ import type { BoxCollider } from '../world/types'
 import type { CarRig } from './CarModel'
 import { CarPhysics, type CarControl, type WheelSet, type WheelGeom } from './CarPhysics'
 import { dentCar } from './deform'
+import { CarHealth } from './carHealth'
 import { vehicleType, type VehicleType } from './vehicleTypes'
 import type { SurfaceFn } from './surface'
 
@@ -32,6 +33,8 @@ export class Car {
    * HUD; the dent itself is applied to the body panels here.
    */
   crash: { impact: number; x: number; y: number; z: number; nx: number; nz: number } | null = null
+  /** Progressive crash damage: dents → smoke → misfire → fire → boom. */
+  readonly health = new CarHealth()
   /** Door openings 0 (shut) … 1 (fully open), one per CarModelDef.doors entry. */
   doorsOpen: number[] = []
   /**
@@ -159,6 +162,8 @@ export class Car {
   set steerAngle(v: number) { this.p.steerAngle = v }
   get engineOn(): boolean { return this.p.engineOn }
   set engineOn(v: boolean) { this.p.engineOn = v }
+  /** True while the engine still turns over (a broken one reads as off). */
+  get engineAlive(): boolean { return this.p.engineOn && this.health.canRun }
   get wheelSpin() { return this.p.wheelSpin }
   get gear() { return this.p.gear }
   get rpm() { return this.p.rpm }
@@ -208,8 +213,10 @@ export class Car {
     ignore?: ReadonlySet<BoxCollider> | null,
   ) {
     const surf: SurfaceFn = surface ?? (() => 'asphalt')
+    // Wounded cars still drive — the damage only trims the power (and a dead
+    // engine gives up most of it).
     this.p.step(dt, {
-      throttle: input.throttle, steer: input.steer, handbrake: input.handbrake,
+      throttle: input.throttle * this.health.power, steer: input.steer, handbrake: input.handbrake,
     }, { colliders, ground, surface: surf, ignore })
     // --- crash: dent the panel where it was hit ----------------------------
     this.crash = null
@@ -217,10 +224,19 @@ export class Car {
     const D = CONFIG.car.deform
     if (hit && hit.impact > D.minImpact) {
       const y = this.p.y + D.hitHeight
-      const depth = Math.min(D.maxDepth, (hit.impact - D.minImpact) * D.depthPerImpact)
+      // Judge the hit in km/h and let the health model decide what broke.
+      const kmh = hit.impact * 3.6
+      const out = this.health.crash(kmh)
+      const scale = out.band === 'severe' ? D.severeScale
+        : out.band === 'heavy' ? D.heavyScale
+        : out.band === 'medium' ? D.mediumScale : 1
+      const depth = Math.min(D.maxDepth * scale, (hit.impact - D.minImpact) * D.depthPerImpact * scale)
+      // A faster hit crumples a WIDER area too: the dent radius grows with the
+      // band, so a >100 km/h impact folds the whole nose instead of a bruise.
+      const radius = D.radius * (out.band === 'severe' ? 2.3 : out.band === 'heavy' ? 1.55 : 1)
       // The contact normal points AWAY from the obstacle, so the metal is
       // pushed along its negative.
-      dentCar(this.rig.deform, hit.x, y, hit.z, -hit.nx, 0, -hit.nz, D.radius, depth)
+      dentCar(this.rig.deform, hit.x, y, hit.z, -hit.nx, 0, -hit.nz, radius, depth)
       this.crash = { impact: hit.impact, x: hit.x, y, z: hit.z, nx: hit.nx, nz: hit.nz }
     }
 

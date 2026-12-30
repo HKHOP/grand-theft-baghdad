@@ -86,6 +86,18 @@ export class Health {
     return this.hurt('crash', impactSpeed, crashDamageFor(impactSpeed))
   }
 
+  /**
+   * Instant death, no ramp and no immunity check — what a car explosion at
+   * point-blank range does (CONFIG.car.explosion.radius).
+   */
+  kill(): number {
+    const dealt = this.hp
+    this.hp = 0
+    this.invuln = 0
+    this.lastHit = { cause: 'crash', amount: dealt, speed: 0 }
+    return dealt
+  }
+
   reset() {
     this.hp = this.max
     this.invuln = 0

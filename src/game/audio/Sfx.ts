@@ -49,6 +49,10 @@ export interface SpatialOpts {
    *  silence out of a recorded loop without editing the asset. */
   loopStart?: number
   loopEnd?: number
+  /** One-shot window: skip this many seconds at the head (leading silence)
+   *  and stop after `dur` (trailing silence / a long tail). */
+  offset?: number
+  dur?: number
 }
 
 /** A sound that keeps playing in the world and can be moved (car engine). */
@@ -276,7 +280,8 @@ export function createSfx(): Sfx {
       if (!buf) return
       const rate = opts.rate ?? 1
       const level = opts.gain ?? 1
-      const dur = buf.duration / rate
+      const offset = Math.max(0, opts.offset ?? 0)
+      const dur = Math.min(opts.dur ?? (buf.duration - offset) / rate, (buf.duration - offset) / rate)
       if (dur <= 0.02) return
       const t = c.currentTime
       const src = c.createBufferSource()
@@ -289,7 +294,7 @@ export function createSfx(): Sfx {
       g.gain.linearRampToValueAtTime(0, t + dur)
       const p = pannerFor(c, x, y, z, opts.ref ?? 3, opts.max ?? 90, opts.rolloff ?? 1.2)
       src.connect(g).connect(p).connect(master)
-      src.start(t)
+      src.start(t, offset, dur)
     },
 
     playOneOf(urls, x, y, z, opts = {}) {

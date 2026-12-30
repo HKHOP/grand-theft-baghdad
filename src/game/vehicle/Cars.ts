@@ -7,6 +7,7 @@ import { Car } from './Car'
 import { CarEntry } from './CarEntry'
 import { createCarModel, type CarRig } from './CarModel'
 import { dentCar } from './deform'
+import { CarFx } from './CarFx'
 import type { CarNet } from '../multiplayer/protocol'
 import type { SurfaceFn } from './surface'
 
@@ -19,6 +20,10 @@ export interface CarsOptions {
   surface: SurfaceFn
   /** A car took a crash: who was driving it (id, '' if empty) + the impact. */
   onCrash?: (driverId: string, impact: number) => void
+  /** A car blew up at (x,y,z): the session kills everyone in range. */
+  onExplode?: (x: number, y: number, z: number) => void
+  /** A car just caught fire (small pop before the blaze). */
+  onFire?: (x: number, y: number, z: number) => void
 }
 
 /** The driving input a step needs (a subset of InputState). */
@@ -116,7 +121,44 @@ export class Cars {
   /** Client: per-car interpolation window between host snapshots. */
   private netInterp: Array<NetBlend | null> = []
 
+  /** Damage / explosion effects (smoke, fire, the fireball). */
+  private fx: CarFx | null = null
+  private burners: Array<ReturnType<CarFx['newBurner']>> = []
+  private wasBurning: boolean[] = []
+  /** A car that just blew up this step (the session clears it). */
+  exploded: Car | null = null
+
   constructor(private env: CarsOptions) {}
+
+  private ensureFx() {
+    if (!this.fx) this.fx = new CarFx(this.env.scene)
+    return this.fx
+  }
+
+  /**
+   * Blow a car up: the fireball, the push on the neighbours, and the report
+   * to the session (which kills everyone inside the blast radius).
+   */
+  private detonate(car: Car, ci: number) {
+    const E = CONFIG.car.explosion
+    const fx = this.ensureFx()
+    car.p.vx *= 0.2; car.p.vz *= 0.2
+    fx.explode(car.x, car.y, car.z, 1)
+    this.exploded = car
+    this.env.onExplode?.(car.x, car.y, car.z)
+    // Cars in range take structural damage and get thrown.
+    for (let i = 0; i < this.list.length; i++) {
+      if (i === ci) continue
+      const other = this.list[i]
+      const dx = other.x - car.x, dz = other.z - car.z
+      const d = Math.hypot(dx, dz)
+      if (d > E.carRadius) continue
+      const k = 1 - d / E.carRadius
+      const nx = d > 0.01 ? dx / d : 1, nz = d > 0.01 ? dz / d : 0
+      other.p.applyImpulse(nx * E.push * other.mass * k, nz * E.push * other.mass * k, other.x, other.z)
+      other.health.crash(90 * k, () => 1) // damage, but not a second boom
+    }
+  }
 
   /** Load the model and place the parked cars. Safe to call once. */
   async load() {
@@ -497,6 +539,22 @@ export class Cars {
       }
     }
 
+    // --- damage effects + burning cars blowing up -------------------------
+    this.exploded = null
+    const fx = this.ensureFx()
+    while (this.burners.length < this.list.length) this.burners.push(fx.newBurner())
+    while (this.wasBurning.length < this.list.length) this.wasBurning.push(false)
+    for (let ci = 0; ci < this.list.length; ci++) {
+      const car = this.list[ci]
+      const h = car.health
+      fx.updateCar(dt, car.x, car.y + CONFIG.car.deform.hitHeight + 0.12, car.z,
+        h.smokeLevel, h.fireLevel, this.burners[ci])
+      if (h.burning && !this.wasBurning[ci]) this.env.onFire?.(car.x, car.y + 0.6, car.z)
+      this.wasBurning[ci] = h.burning
+      if (h.tick(dt)) this.detonate(car, ci)
+    }
+    fx.update(dt)
+
     // --- pedestrians get out of the way (or get knocked) ------------------
     if (char) this.knockCharacter(char)
 
@@ -692,13 +750,19 @@ export function resolveCarPair(a: Car, b: Car): number {
   const impact = Math.abs(vn)
   a.p.addDamage(impact)
   b.p.addDamage(impact)
-  // Dent both shells at the contact (a car-on-car crash crumples both).
+  // Dent both shells at the contact (a car-on-car crash crumples both) and
+  // let each car's health model judge the hit by speed.
   const D = CONFIG.car.deform
   if (impact > D.minImpact) {
-    const depth = Math.min(D.maxDepth, (impact - D.minImpact) * D.depthPerImpact)
+    const kmh = impact * 3.6
     const ya = a.p.y + D.hitHeight, yb = b.p.y + D.hitHeight
-    dentCar(a.rig.deform, px, ya, pz, nx, 0, nz, D.radius, depth)
-    dentCar(b.rig.deform, px, yb, pz, -nx, 0, -nz, D.radius, depth)
+    for (const [car, dir, y] of [[a, 1, ya], [b, -1, yb]] as const) {
+      const out = car.health.crash(kmh)
+      const scale = out.band === 'severe' ? D.severeScale : out.band === 'heavy' ? D.heavyScale
+        : out.band === 'medium' ? D.mediumScale : 1
+      const depth = Math.min(D.maxDepth * scale, (impact - D.minImpact) * D.depthPerImpact * scale)
+      dentCar(car.rig.deform, px, y, pz, nx * dir, 0, nz * dir, D.radius, depth)
+    }
     a.crash = { impact, x: px, y: ya, z: pz, nx, nz }
     b.crash = { impact, x: px, y: yb, z: pz, nx: -nx, nz: -nz }
   }

@@ -191,7 +191,24 @@ export class CarCamera {
     this.look.z += (eyeZ - this.look.z) * kl
 
     camera.position.copy(this.pos)
+    // Explosion shake (same idea as the on-foot camera).
+    if (this.shake > 0.001) {
+      const s = this.shake
+      const t = performance.now() * 0.001
+      camera.position.x += Math.sin(t * 71.3) * 0.2 * s
+      camera.position.y += Math.sin(t * 93.7) * 0.16 * s
+      camera.position.z += Math.sin(t * 84.1) * 0.2 * s
+      this.shake = Math.max(0, s - 2.6 * dt)
+    }
     camera.lookAt(this.look)
+  }
+
+  private shake = 0
+
+  /** Add camera shake (an explosion nearby). */
+  addShake(amount: number) {
+    if (amount <= 0) return
+    this.shake = Math.min(2.5, this.shake + amount)
   }
 
   /** Current (eased) boom length in metres — exposed for the camera tests. */
