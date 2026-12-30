@@ -1850,7 +1850,8 @@ export class Character {
     // Runs after gait, collision bends, rate limits and the ankle pass, so
     // the seated driver pose is never fought by the walking controller.
     // `blend` is the mix factor, so getting in and out stays continuous.
-    if (this.seatParams.blend > 0.0005) {
+    // (The door hand also runs standing outside the car, where `blend` is 0.)
+    if (this.seatParams.blend > 0.0005 || (this.seatParams.doorReach ?? 0) > 0.0005) {
       if (!this.seatRig) this.seatRig = makeSeatRig()
       applySeatPose(r, this.seatParams, this.seatRig)
     }

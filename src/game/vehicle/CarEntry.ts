@@ -3,6 +3,7 @@ import { CONFIG, seatStandSpot, type CarModelDef } from '../config'
 import type { Character } from '../character/Character'
 import type { SeatPoseParams } from '../character/seatPose'
 import type { Car } from './Car'
+import { doorGripAt } from './doorHandle'
 
 /** Every beat of getting in and out, in order. */
 export type EnterPhase =
@@ -23,6 +24,9 @@ const S = CONFIG.car.seq
 
 const ease = (t: number) => t * t * (3 - 2 * t)
 const clamp01 = (t: number) => (t < 0 ? 0 : t > 1 ? 1 : t)
+
+/** How far the door can swing while a hand is still on its handle. */
+const HAND_FRAC = 0.22
 
 /** Car-local yaw that faces from the standing spot straight at the seat. */
 function standYawOf(def: CarModelDef, seat: number) {
@@ -72,6 +76,10 @@ export class CarEntry {
   onEngineStart: ((car: Car) => void) | null = null
   /** Fired when a door starts swinging ('open') and when it lands ('shut'). */
   onDoor: ((car: Car, seat: number, phase: 'open' | 'shut') => void) | null = null
+  /** Reusable root-local point the door hand reaches for this frame. */
+  private doorTarget = new THREE.Vector3()
+  /** True once the walk-up to the kerb spot is done (entry side). */
+  private atDoor = false
 
   get active() { return this.phase !== 'idle' }
   /** True once the script owns the character (physics must not run). */
@@ -100,6 +108,7 @@ export class CarEntry {
     this.ctx = ctx
     this.phase = 'door'
     this.t = 0
+    this.atDoor = false
     const def = ctx.car.rig.def
     const sd = def.seats[ctx.seat] ?? def.seats[0]
     this.pose = { blend: 0, tuck: 0, reach: 0, twist: 0, steer: 0, lean: 0.06, driver: sd.driver === true }
@@ -115,6 +124,7 @@ export class CarEntry {
     this.ctx = ctx
     this.phase = 'openOut'
     this.t = 0
+    this.atDoor = false
     this.pose = { blend: 1, tuck: 0, reach: 0, twist: 0, steer: 0, lean: 0.06, driver: sd.driver === true }
     this.onDoor?.(ctx.car, ctx.seat, 'open')
   }
@@ -139,25 +149,28 @@ export class CarEntry {
 
     switch (this.phase) {
       case 'door': {
-        // The door swings out while the player walks to the kerb spot.
-        if (doorIdx !== null) car.setDoor(doorIdx, ease(clamp01(this.t / S.doorOpen)))
         const spot = this.standWorld(ctx, _spot)
         const dx = spot.x - char.position.x
         const dz = spot.z - char.position.z
         const d = Math.hypot(dx, dz)
-        if (d > 0.22) {
-          // Let the normal walking controller carry them over.
+        if (!this.atDoor && d > 0.22) {
+          // Walk up to the kerb spot with the door still shut.
           _wish.set(dx / d, 0, dz / d)
           char.step(dt, _wish, d > 1.6, false, false)
-          this.t = Math.min(this.t, S.doorOpen) // don't outrun the walk
+          this.t = 0 // the handle beats start once we are standing there
           break
         }
-        // Arrived: square up facing the seat, then climb in.
+        // Once there we stay: the handle beat steps in closer to the door,
+        // which must not be mistaken for "still walking up".
+        this.atDoor = true
+        // Arrived: square up facing the seat → the near hand reaches for the
+        // handle → it pulls the door open → climb in.
         const faceWorld = car.yaw + STAND_YAW
         char.yaw = angleLerp(char.yaw, faceWorld, 1 - Math.exp(-12 * dt))
         char.group.rotation.y = char.yaw
+        this.doorBeat(ctx, def, seat, doorIdx, S.doorOpen, false)
         char.animateSeat(dt, this.pose, def)
-        if (this.t >= S.doorOpen) this.enter('climb')
+        if (this.t >= S.doorReach + S.doorOpen) this.enter('climb')
         break
       }
 
@@ -194,8 +207,10 @@ export class CarEntry {
       }
 
       case 'close': {
-        if (doorIdx !== null) car.setDoor(doorIdx, 1 - ease(clamp01(this.t / S.doorClose)))
-        if (this.t >= S.doorClose) {
+        // The hand finds the inner handle and pulls the door shut with it.
+        this.doorBeat(ctx, def, seat, doorIdx, S.doorClose, true)
+        if (this.t >= S.doorReach + S.doorClose) {
+          this.pose.doorReach = 0
           this.onDoor?.(car, seat, 'shut')
           // Passengers are done — only the driver works the key.
           if (isDriver) { this.enter('reach') } else { this.becomeReady() }
@@ -241,9 +256,12 @@ export class CarEntry {
 
       case 'openOut': {
         car.engineOn = false
-        if (doorIdx !== null) car.setDoor(doorIdx, ease(clamp01(this.t / S.doorOpen)))
-        this.pose.lean = 0.06 + 0.3 * ease(clamp01(this.t / S.doorOpen))
-        if (this.t >= S.doorOpen) this.enter('climbOut')
+        const frac = this.doorBeat(ctx, def, seat, doorIdx, S.doorOpen, false)
+        this.pose.lean = 0.06 + 0.3 * frac
+        if (this.t >= S.doorReach + S.doorOpen) {
+          this.pose.doorReach = 0
+          this.enter('climbOut')
+        }
         break
       }
 
@@ -271,12 +289,14 @@ export class CarEntry {
       }
 
       case 'shutOut': {
-        if (doorIdx !== null) car.setDoor(doorIdx, 1 - ease(clamp01(this.t / S.doorClose)))
         this.pose.blend = 0
         this.pose.tuck = 0
+        // Standing outside: one hand reaches back and pushes the door shut.
+        this.doorBeat(ctx, def, seat, doorIdx, S.doorClose, true)
         char.animateSeat(dt, this.pose, def)
-        if (this.t >= S.doorClose) {
+        if (this.t >= S.doorReach + S.doorClose) {
           const c = this.ctx?.car ?? null
+          this.pose.doorReach = 0
           this.onDoor?.(car, seat, 'shut')
           this.phase = 'idle'
           this.ctx = null
@@ -298,6 +318,7 @@ export class CarEntry {
     this.t = 0
     this.pose.reach = 0
     this.pose.twist = 0
+    this.pose.doorReach = 0
     this.pose.lean = 0.06
     const c = this.ctx?.car ?? null
     if (c) this.onReady?.(c)
@@ -306,6 +327,95 @@ export class CarEntry {
   private enter(p: EnterPhase) {
     this.phase = p
     this.t = 0
+    this.pose.doorReach = 0
+  }
+
+  /**
+   * One door beat: hand → handle → door follows the hand.
+   *
+   *   t < doorReach            the arm travels to the handle (door still)
+   *   doorReach … +dur          the hand holds it and the door swings
+   *
+   * `closing` = true swings 1 → 0. Returns the door's open fraction so the
+   * caller can lean with it. `doorTarget` is refreshed every frame, so the
+   * hand rides the handle's arc instead of drifting off it.
+   */
+  private doorBeat(
+    ctx: EntryCtx, def: CarModelDef, seat: number, doorIdx: number | null,
+    dur: number, closing: boolean,
+  ): number {
+    const reach = clamp01(this.t / S.doorReach)
+    const swing = ease(clamp01((this.t - S.doorReach) / dur))
+    // The arm is short, so a hand really only drives the part of the swing
+    // that is within its reach (HAND_FRAC). The rest of the arc is the door's
+    // own swing: closing, it is pulled in to the hand during the reach beat;
+    // opening, it swings on after the push.
+    const frac = closing
+      ? THREE.MathUtils.lerp(1, HAND_FRAC, ease(reach)) * (1 - swing)
+      : swing
+    if (doorIdx !== null) ctx.car.setDoor(doorIdx, frac)
+    // Standing outside: step in to the door so the handle is inside the arm's
+    // reach, then hold that spot while the door swings.
+    if (ctx.char.group.parent !== ctx.car.seatAnchor(seat)) this.stepToReach(ctx, def, seat, reach)
+    // Let go once the door is past the hand's reach.
+    const grip = closing ? reach : reach * (1 - clamp01((frac - HAND_FRAC) / 0.12))
+    this.pose.doorReach = clamp01(grip)
+    this.pose.doorTarget = this.doorTarget
+    if (!this.handleLocal(ctx, frac, this.doorTarget)) { this.pose.doorReach = 0; return frac }
+    // The arm that works it is the one on the handle's side.
+    this.pose.doorArm = this.doorTarget.x >= 0 ? 'R' : 'L'
+    // Seated, the torso also leans into the reach (the arm is short).
+    const seated = ctx.char.group.parent === ctx.car.seatAnchor(seat)
+    this.pose.doorLean = seated ? -Math.sign(this.doorTarget.x || 1) * 0.5 : 0
+    return frac
+  }
+
+  /** How far the body stands off the door skin while a hand is on the handle. */
+  private static readonly REACH_STANDOFF = 0.34
+
+  /** Ease the standing body from the kerb spot in to the door handle. */
+  private stepToReach(ctx: EntryCtx, def: CarModelDef, seat: number, u: number) {
+    const h = doorGripAt(def, seat, 0, false, _handle)
+    if (!h) return
+    const { car, char } = ctx
+    const sd = def.seats[seat] ?? def.seats[0]
+    const side = sd.x >= 0 ? 1 : -1
+    const spot = seatStandSpot(def, seat)
+    const goalX = h.x + side * CarEntry.REACH_STANDOFF
+    const goalZ = h.z + 0.08
+    const lx = spot.x + (goalX - spot.x) * u
+    const lz = spot.z + (goalZ - spot.z) * u
+    const cy = Math.cos(car.yaw), sy = Math.sin(car.yaw)
+    char.group.position.set(
+      car.x + lx * cy + lz * sy,
+      char.group.position.y,
+      car.z - lx * sy + lz * cy,
+    )
+  }
+
+  /**
+   * The door handle right now, in the CHARACTER's local space (what the pose
+   * solver needs). Seated, the rig root sits on the seat anchor and shares
+   * the car's axes, so it is a plain offset; standing outside, the world
+   * point is brought back into the rotated rig.
+   */
+  private handleLocal(ctx: EntryCtx, frac: number, out: THREE.Vector3): boolean {
+    const def = ctx.car.rig.def
+    const anchor = ctx.car.seatAnchor(ctx.seat)
+    const inside = ctx.char.group.parent === anchor
+    const h = doorGripAt(def, ctx.seat, frac, inside, _handle)
+    if (!h) return false
+    if (ctx.char.group.parent === anchor) {
+      const sd = def.seats[ctx.seat] ?? def.seats[0]
+      out.set(h.x - sd.x, h.y - sd.y, h.z - sd.z)
+      return true
+    }
+    const car = ctx.car
+    const cy = Math.cos(car.yaw), sy = Math.sin(car.yaw)
+    out.set(car.x + h.x * cy + h.z * sy, car.y + h.y, car.z - h.x * sy + h.z * cy)
+    ctx.char.group.updateMatrixWorld()
+    ctx.char.group.worldToLocal(out)
+    return true
   }
 
   /** World position of the standing spot (car-local → world). */
@@ -323,14 +433,15 @@ export class CarEntry {
   private attach(ctx: EntryCtx) {
     const { car, char, seat } = ctx
     const sd = car.rig.def.seats[seat] ?? car.rig.def.seats[0]
-    const spot = seatStandSpot(car.rig.def, seat)
+    // Keep the standing transform as the starting point of the path — taken
+    // from where the body actually is (it stepped in to reach the handle).
+    const dx = char.group.position.x - car.x
+    const dz = char.group.position.z - car.z
+    const cy = Math.cos(car.yaw), sy = Math.sin(car.yaw)
+    const lx = dx * cy - dz * sy
+    const lz = dx * sy + dz * cy
     car.seatAnchor(seat).add(char.group)
-    // Keep the standing transform as the starting point of the path.
-    char.group.position.set(
-      spot.x - sd.x,
-      -sd.y,
-      spot.z - sd.z,
-    )
+    char.group.position.set(lx - sd.x, -sd.y, lz - sd.z)
     char.group.rotation.set(0, standYawOf(car.rig.def, seat), 0)
     char.velocity.set(0, 0, 0)
     char.speed = 0
@@ -353,3 +464,4 @@ export class CarEntry {
 
 const _spot = new THREE.Vector3()
 const _wish = new THREE.Vector3()
+const _handle = new THREE.Vector3()

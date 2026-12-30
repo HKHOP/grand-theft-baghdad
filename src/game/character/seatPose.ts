@@ -28,6 +28,14 @@ export interface SeatPoseParams {
   lean: number
   /** false = passenger: hands rest on the lap instead of the steering rim. */
   driver?: boolean
+  /** 0..1: one arm reaches for a door handle (works seated AND standing). */
+  doorReach?: number
+  /** The handle point, in the character root's local space. */
+  doorTarget?: THREE.Vector3 | null
+  /** Which rig arm does it: 'L' = the −X arm, 'R' = the +X arm. */
+  doorArm?: 'L' | 'R'
+  /** Side lean of the torso toward the door (rad, signed) — seated reach. */
+  doorLean?: number
 }
 
 /** Root-local hand targets + limb lengths, derived once from config. */
@@ -123,7 +131,7 @@ function solveArm(
       // Keep the joints inside human ranges. The elbow is a hinge that
       // only folds ONE way: in this rig a negative forearm angle brings the
       // hand forward/in (the walk cycle's arms bend to about -0.9).
-      if (b > 1.3 || b < -1.3 || c > 0.35 || c < -2.25 || a > 2.4 || a < -2.4) continue
+      if (b > 1.5 || b < -1.5 || c > 0.35 || c < -2.25 || a > 2.4 || a < -2.4) continue
       const e = err(a, b, c)
       if (e < best) { best = e; rx = a; rz = b; frx = c; improved = true }
     }
@@ -135,6 +143,12 @@ function solveArm(
 
 // Warm-start store (per side) so consecutive frames converge in a few sweeps.
 const armSeed = {
+  L: { rx: -0.9, rz: 0.2, frx: 0.7 },
+  R: { rx: -0.9, rz: -0.2, frx: 0.7 },
+}
+// Its own warm start: the door hand and the steering hand must not share one,
+// or each frame's solve would start from the other pose and wobble.
+const doorSeed = {
   L: { rx: -0.9, rz: 0.2, frx: 0.7 },
   R: { rx: -0.9, rz: -0.2, frx: 0.7 },
 }
@@ -151,7 +165,18 @@ const _arm = new THREE.Vector3()
  */
 export function applySeatPose(rig: CharacterRig, p: SeatPoseParams, s: SeatRig) {
   const k = THREE.MathUtils.clamp(p.blend, 0, 1)
-  if (k <= 0.0005) return
+  const doorReach = THREE.MathUtils.clamp(p.doorReach ?? 0, 0, 1)
+  if (k > 0.0005) applySeatedBody(rig, p, s, k)
+  // The door hand runs independently of the seat blend: the same reach is
+  // used seated (inner handle) and standing outside (outer handle).
+  if (doorReach > 0.001 && p.doorTarget) {
+    const side: 'L' | 'R' = p.doorArm ?? (p.doorTarget.x >= 0 ? 'R' : 'L')
+    solveHand(rig, side, p.doorTarget, s, side === 'L' ? rig.armL : rig.armR, doorReach, 0, doorSeed)
+  }
+}
+
+/** The seated body itself (pelvis, legs, head, and the driver's hands). */
+function applySeatedBody(rig: CharacterRig, p: SeatPoseParams, s: SeatRig, k: number) {
   const mix = (obj: THREE.Object3D, axis: 'x' | 'y' | 'z', target: number) => {
     obj.rotation[axis] += (target - obj.rotation[axis]) * k
   }
@@ -181,6 +206,14 @@ export function applySeatPose(rig: CharacterRig, p: SeatPoseParams, s: SeatRig) 
   mix(rig.ankleR, 'x', ankle)
   mix(rig.ankleL, 'y', 0.1)
   mix(rig.ankleR, 'y', -0.1)
+
+  // A hand going for the door leans the torso that way so the shoulder gets
+  // the last few centimetres the short arm needs.
+  const leanZ = p.doorReach ? (p.doorLean ?? 0) * THREE.MathUtils.clamp(p.doorReach * 2, 0, 1) : 0
+  if (leanZ) {
+    mix(rig.spine, 'z', leanZ)
+    mix(rig.neck, 'z', -leanZ * 0.55)
+  }
 
   // Head stays level when the torso leans / tucks (same split the walker uses).
   rig.neck.rotation.x -= (lean + 0.06 + 0.3 * tuck) * 0.3
@@ -231,13 +264,14 @@ export function applySeatPose(rig: CharacterRig, p: SeatPoseParams, s: SeatRig) 
 function solveHand(
   rig: CharacterRig, side: 'L' | 'R', targetLocal: THREE.Vector3,
   s: SeatRig, arm: THREE.Group, k: number, twist = 0,
+  seeds: Record<'L' | 'R', { rx: number; rz: number; frx: number }> = armSeed,
 ) {
   const fore = side === 'L' ? rig.foreL : rig.foreR
   _target.copy(targetLocal)
   rig.group.localToWorld(_target)
   rig.spine.worldToLocal(_target)
   _shoulder.copy(arm.position)
-  const seed = armSeed[side]
+  const seed = seeds[side]
   solveArm(_shoulder, _target, s.l1, s.l2, seed)
   arm.rotation.x += (seed.rx - arm.rotation.x) * k
   arm.rotation.z += (seed.rz - arm.rotation.z) * k
