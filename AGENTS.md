@@ -81,6 +81,7 @@ Web-based 3D GTA-style game in Baghdad. Read this before touching code.
 ## Standing rules
 
 - **Always push to GitHub when a task is done** (commit + push to the tracked upstream `source` branch).
+- **And always deploy at the end of every task** — `origin/main` is the GitHub Pages branch (built output only: `index.html`, `assets/`, `.nojekyll`, `LICENSE`). Build, then commit the `dist/` contents on top of `origin/main` as `Deploy: <what changed>` and push it. The source commit goes to `origin/source`; `git push` with no refspec does that mapping already (`branch.main.merge = refs/heads/source`), never `git push origin main`.
 - **Never run headless Chromium/browser tests.** Verification is script harnesses only (node/esbuild scripts that import the real modules and assert numbers) plus `npm run build`.
 
 ## Verification (before saying "done")
