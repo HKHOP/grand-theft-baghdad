@@ -155,8 +155,12 @@ console.log('\n5. respawn restores health + a clean body')
   const ch = mkChar()
   ch.knock(30, 0, 1, 40)
   check('the bar is empty after a fatal hit', ch.health.dead, `${fmt(ch.health.hp)} hp`)
+  // Multiplayer: the host streams the death so a client can run its own
+  // death screen + slow motion.
+  check('a dead body network pose is flagged dead', ch.pose().dead === true)
   ch.spawn(0, 0, 0) // what respawn() does
   check('spawn() refills it', ch.health.hp === ch.health.max && !ch.health.dead, `${fmt(ch.health.hp)} hp`)
+  check('the respawned pose is not flagged dead', ch.pose().dead !== true)
 
   // The ragdoll writes quaternions onto EVERY bone; the walk animation only
   // drives the joints it knows. Without wiping the rig on spawn a body that

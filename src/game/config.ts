@@ -661,7 +661,11 @@ export const CONFIG = {
   // The death sequence (hud/DeathScreen.ts). All times are REAL seconds — the
   // slow motion scales the world's clock, never this timeline.
   death: {
-    slowmo: 0.25, // world time scale while the sequence plays
+    slowmo: 0.12, // world time scale while the sequence plays (1/8 speed)
+    // Host side: how long a dead remote player stays down before the host
+    // respawns its copy (matches the client's own respawn: the picture goes
+    // black at titleDelay + minTitleHold + fadeTime).
+    peerRespawnDelay: 4.5,
     titleDelay: 2.2, // s of slow-motion desaturating before "Wasted" appears
     titleHold: 3.2, // s after the title before the fade when no sound plays
     minTitleHold: 1.4, // s the title stays readable before the fade, at least

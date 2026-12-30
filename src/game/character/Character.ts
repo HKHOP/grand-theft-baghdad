@@ -24,6 +24,8 @@ export interface NetworkPose {
   seated?: boolean
   /** Full rig pose while ragdolled / getting up (root pos+quat + bone quats). */
   rag?: number[]
+  /** Host: this body is down from fatal damage (clients run the death screen). */
+  dead?: boolean
 }
 const _posePos = new THREE.Vector3()
 const _poseQuat = new THREE.Quaternion()
@@ -1406,6 +1408,7 @@ export class Character {
       flying: this.flying,
     }
     if (this.camLook) { p.camYaw = this.camLookYaw; p.camPitch = this.camLookPitch }
+    if (this.health.dead) p.dead = true
     if (this.scripted && this.seatParams.blend > 0.5) p.seated = true
     const rag = this.netRig()
     if (rag) p.rag = rag

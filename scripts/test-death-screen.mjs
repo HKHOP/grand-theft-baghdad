@@ -91,6 +91,7 @@ check('the container is desaturated', parent.classList.contains('death-gray'))
 check('the overlay is shown', el.classList.contains('show'))
 
 let titleAt = null, blackAt = null, pulseAt = null, pulseCount = 0, cueCount = 0
+let titleAtBlack = null
 let t = 0
 let blackPeak = 0
 let revealStartBlack = null
@@ -114,6 +115,7 @@ for (let i = 0; i < 60 * 30 && endAt === null; i++) {
   }
   const b = Number(el.style.getPropertyValue('--black') || 0)
   blackPeak = Math.max(blackPeak, b)
+  if (screen.phase === 'black' && titleAtBlack === null) titleAtBlack = el.classList.contains('titled')
   if (screen.phase === 'reveal' && revealStartBlack === null) revealStartBlack = b
   if (!screen.active) endAt = t
 }
@@ -131,6 +133,8 @@ check('the title is still held long enough to read', titleAt !== null && pulseAt
   pulseAt - titleAt >= D.minTitleHold + D.fadeTime - 0.06,
   `${fmt(pulseAt - titleAt - D.fadeTime)} s of title before the fade (min ${D.minTitleHold} s)`)
 check('the screen reaches full black', blackPeak > 0.999, `peak --black ${fmt(blackPeak, 3)}`)
+check('the title is gone once the screen is black', titleAtBlack === false,
+  `titled=${titleAtBlack} on the first black frame (and never comes back on the reveal)`)
 check('the reveal starts from black', revealStartBlack !== null && revealStartBlack > 0.9, fmt(revealStartBlack, 3))
 check('the whole sequence ends', endAt !== null, endAt === null ? 'still running' : `${fmt(endAt)} s`)
 check('the respawn happens before the picture comes back', pulseAt !== null && revealStartBlack !== null && pulseAt < endAt)
@@ -140,6 +144,7 @@ check('everything is cleaned up at the end',
   `classes: [${[...['show', 'titled']].filter((c) => el.classList.contains(c)).join(',')}]`)
 
 console.log('\n2. envelopes')
+check('the world really slows down (1/8 speed or slower)', D.slowmo <= 0.15, `${D.slowmo}× time`)
 check('slow motion snaps in fast', slowPeak > 0.9, `peak ${fmt(slowPeak)} after ~0.3 s`)
 check('slow motion returns to real time', screen.slowmo === 0, `now ${fmt(screen.slowmo, 3)}`)
 check('the death camera pulls out', camPeak > 0.85, `peak ${fmt(camPeak)}`)

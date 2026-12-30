@@ -119,7 +119,14 @@ export class DeathScreen {
       case 'fade': {
         const u = Math.min(1, this.t / D.fadeTime)
         this.root.style.setProperty('--black', u.toFixed(3))
-        if (u >= 1) { this.phaseName = 'black'; this.t = 0; this.respawnPulse = true }
+        if (u >= 1) {
+          this.phaseName = 'black'
+          this.t = 0
+          this.respawnPulse = true
+          // Black screen: the title goes with it (it does not come back on the
+          // reveal — the game is back by then).
+          this.root.classList.remove('titled')
+        }
         break
       }
       case 'black':

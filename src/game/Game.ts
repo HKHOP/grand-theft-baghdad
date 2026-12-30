@@ -45,6 +45,8 @@ interface PeerState {
   seat?: number
   /** Client side: latest host snapshot pose (for clean seat → scene hand-off). */
   netPose?: NetworkPose
+  /** Host side: seconds this peer has been down (delays its respawn). */
+  deadT?: number
 }
 
 /**
@@ -266,6 +268,18 @@ export function createGame(
     prevZ = local.position.z
   }
 
+  /**
+   * Start the death sequence (local death, or the host telling a client it
+   * went down). The sting starts with the death; its length sets when the
+   * picture fades to black (DeathScreen holds the title at least minTitleHold
+   * after it appears).
+   */
+  const startDeath = () => {
+    if (deathScreen.active) return
+    const clip = sfx.playUi(wastedUrl, 0.95)
+    deathScreen.start(clip)
+  }
+
   const resetCamera = () => {
     cam.reset()
     snapCam = true
@@ -385,6 +399,8 @@ export function createGame(
   let selfSeat = 0
   /** Client: host's authoritative pose + ragdoll rig for our own body. */
   let selfNetPose: NetworkPose | null = null
+  /** Client: latched while the host reports us dead (one death per death). */
+  let netDeadLatch = false
   let selfRag: number[] | null = null
   let selfSnap = true
   let selfWasCar = false
@@ -453,6 +469,13 @@ export function createGame(
             selfSeat = pl.seat ?? 0
             selfNetPose = { ...pl }
             selfRag = nextRag
+            // The host says we are down: run OUR death screen (slow motion
+            // included) — the host then respawns its copy of us on the same
+            // beat (peerRespawnDelay). The latch stops a still-dead snapshot
+            // from restarting the sequence after our own respawn.
+            if (pl.dead) {
+              if (!netDeadLatch) { netDeadLatch = true; startDeath() }
+            } else netDeadLatch = false
             continue
           }
           seen.add(pl.id)
@@ -673,13 +696,7 @@ export function createGame(
 
     // Fatal damage starts the death sequence (slow motion → title → fade →
     // respawn → reveal). It runs on real time in tick().
-    if (local.health.dead && !deathScreen.active) {
-      // The death sting starts with the death; its length sets when the
-      // picture fades to black (DeathScreen holds the title at least
-      // minTitleHold after it appears).
-      const clip = sfx.playUi(wastedUrl, 0.95)
-      deathScreen.start(clip)
-    }
+    if (local.health.dead && !deathScreen.active) startDeath()
 
     sessionTime += dt
     const rideCar = cars.driving ?? (isClient && selfCar !== null ? cars.list[selfCar] : null)
@@ -725,9 +742,15 @@ export function createGame(
         }
         p.char.step(dt, wish, p.input.run, p.input.jump, p.input.jumpHeld, p.input.descend === true)
         p.input.jump = false // edge-triggered: consume once
-        // Host-owned death: respawn the remote avatar too, so its authoritative
-        // copy matches the respawn the client does for itself.
-        if (p.char.health.dead) p.char.spawn(map.spawn.x, map.spawn.z, map.spawn.yaw)
+        // Host-owned death: hold the body down for the client's death screen,
+        // then respawn its authoritative copy where the client respawns too.
+        if (p.char.health.dead) {
+          p.deadT = (p.deadT ?? 0) + dt
+          if (p.deadT >= CONFIG.death.peerRespawnDelay) {
+            p.char.spawn(map.spawn.x, map.spawn.z, map.spawn.yaw)
+            p.deadT = 0
+          }
+        } else p.deadT = 0
       }
       // A moving car shoves remote players out of its way too.
       for (const p of peers.values()) if (!p.seated) cars.knockCharacter(p.char)
