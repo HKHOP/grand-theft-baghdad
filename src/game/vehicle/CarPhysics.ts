@@ -332,8 +332,18 @@ export class CarPhysics {
     // runs two 120 Hz substeps and the impact is usually in the first one —
     // resetting inside the substep threw the crash away before anyone saw it.
     this.lastHit = null
-    this.acc += dt
     const h = 1 / P().hz
+    if (dt < h) {
+      // Slow motion hands us frame-sized steps far below the fixed rate. Run
+      // them directly: waiting for the accumulator to fill would move the car
+      // once every few frames, which is what looked like lag while the world
+      // crawled. A tiny step is more accurate than a 1/120 one, never less.
+      this.substep(dt, ctrl, env)
+      this.acc = 0
+      this.updateFootBoxes()
+      return
+    }
+    this.acc += dt
     let n = 0
     while (this.acc >= h && n < 8) {
       this.substep(h, ctrl, env)

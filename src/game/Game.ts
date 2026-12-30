@@ -919,8 +919,19 @@ export function createGame(
     let elapsed = (now - lastSimNow) / 1000
     lastSimNow = now
     if (elapsed > 1) elapsed = 1
-    // Slow motion: the world's clock is scaled, the render loop is not.
-    simAcc += elapsed * timeScale
+    // Slow motion (death screen, pause menu): advance the world by exactly the
+    // scaled frame time, one small step per pump. Running the usual fixed
+    // 1/60-sim-second steps here meant the world only updated ~7 times a
+    // second at 0.12x — it crawled in visible jumps, which read as lag. Tiny
+    // variable steps move it EVERY rendered frame, so the crawl is smooth.
+    // Normal speed keeps the fixed 60 Hz steps (deterministic physics).
+    if (timeScale < 0.999) {
+      const slowDt = Math.min(elapsed, 0.05) * timeScale
+      if (slowDt > 0) simulate(slowDt)
+      simAcc = 0
+      return
+    }
+    simAcc += elapsed
     // Up to a full second of catch-up: a hidden tab's timer is throttled to
     // ~1 Hz, and this way one wake-up still advances the whole second at
     // real speed instead of slipping into slow motion.
