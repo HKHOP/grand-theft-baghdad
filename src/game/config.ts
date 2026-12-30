@@ -698,11 +698,15 @@ export const CONFIG = {
     camEye: 1.15 * CAR_SCALE,
     // Where each parked car starts (world x,z + heading). Near spawn so the
     // Hellcat is the first thing you find.
+    // Parked in a row on the road that runs past the spawn (road 517, a 7 m
+    // street heading 0.995 rad): the nearest point of that road to the spawn
+    // is (20.4, 44), and the cars sit 7.2 m apart in the left lane there, all
+    // facing along the road.
     spawns: [
-      { model: 'charger', x: 16.5, z: 55, yaw: Math.PI * 0.92 },
-      { model: 'hilux', x: 22.5, z: 58.5, yaw: Math.PI * 0.98 },
-      { model: 'gr_supra', x: 11.5, z: 59.5, yaw: Math.PI * 1.06 },
-      { model: 'supra_mk4', x: 27.5, z: 54.5, yaw: Math.PI * 1.12 },
+      { model: 'charger', x: 10.4, z: 39.6, yaw: 0.995 },
+      { model: 'hilux', x: 16.4, z: 43.5, yaw: 0.995 },
+      { model: 'gr_supra', x: 22.5, z: 47.4, yaw: 0.995 },
+      { model: 'supra_mk4', x: 28.5, z: 51.3, yaw: 0.995 },
     ],
   },
   // --- ragdoll (GTA V-style active ragdoll) ------------------------------
