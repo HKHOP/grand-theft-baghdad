@@ -155,12 +155,22 @@ export class Cars {
   tryInteract(char: Character, playerId = 'host'): InteractResult {
     if (this.remote) return 'none' // the host owns the cars in a room
     if (this.entry.driving && this.driving) {
-      this.entry.startExit({
+      const ctx = {
         car: this.driving, char, scene: this.env.scene, ground: this.env.ground, seat: this.seatIndex,
-      })
+      }
+      // Moving fast? GTA-style bail: door flies open and the body is thrown
+      // out ragdolling (CarEntry 'bailOut') instead of the calm step-out.
+      const sp = Math.hypot(this.driving.p.vx, this.driving.p.vz)
+      if (sp >= C.bailSpeed) this.entry.startBailExit(ctx)
+      else this.entry.startExit(ctx)
       return 'exit'
     }
-    if (this.entry.active) return 'none' // mid-sequence: ignore
+    if (this.entry.active) {
+      // Pressing Interact mid get-in cancels the attempt (the watchdog in
+      // CarEntry also catches unreachable spots / a car that drove off).
+      if (this.entry.entering) this.entry.abortEnter()
+      return 'none'
+    }
     const hit = this.nearestSeat(char.position.x, char.position.z)
     if (!hit) return 'none'
     const car = this.list[hit.car]
@@ -201,6 +211,13 @@ export class Cars {
       char.velocity.set(0, 0, 0)
       char.scripted = false
       char.clearSeatPose()
+      // Fast bail for remote riders too: thrown out ragdolling with the car.
+      const bsp = Math.hypot(car.p.vx, car.p.vz)
+      if (bsp >= C.bailSpeed) {
+        const side = sd.x >= 0 ? 1 : -1
+        const outSpeed = 2.2 + bsp * 0.3
+        char.goRagdoll(car.p.vx * 0.88 + side * c * outSpeed, car.p.vz * 0.88 - side * s * outSpeed, C.bailUp)
+      }
       this.swingDoor(ci, sd.door, 1, 0, 0.45)
       // engine off if the driver left
       if (driverSeatIndex(def) === seated.seat) car.engineOn = false
@@ -292,13 +309,15 @@ export class Cars {
     // --- the local player's choreography -----------------------------------
     if (this.entry.active && this.driving) {
       this.entry.update(dt, { steer: this.driving.steerAngle })
-      if (!this.entry.active) {
-        // finished walking away (or the sequence was cancelled)
-        if (!this.entry.seated) {
-          const ci = this.list.indexOf(this.driving)
-          if (ci >= 0 && this.occ[ci]?.[this.seatIndex] === localId) this.occ[ci][this.seatIndex] = ''
-          this.driving = null
-        }
+    }
+    if (this.entry.finished) {
+      // A sequence ended this frame (exit done, watchdog/interact abort, or
+      // bail-out throw): free the seat unless we ended seated (ready).
+      this.entry.finished = false
+      if (!this.entry.seated && this.driving) {
+        const ci = this.list.indexOf(this.driving)
+        if (ci >= 0 && this.occ[ci]?.[this.seatIndex] === localId) this.occ[ci][this.seatIndex] = ''
+        this.driving = null
       }
     }
 

@@ -19,6 +19,7 @@ export type EnterPhase =
   | 'openOut' // exit: door opens again
   | 'climbOut' // step out backwards to the kerb
   | 'shutOut' // door shuts behind you
+  | 'bailOut' // fast exit: door flings open, body thrown out ragdolling
 
 const S = CONFIG.car.seq
 
@@ -80,6 +81,15 @@ export class CarEntry {
   private doorTarget = new THREE.Vector3()
   /** True once the walk-up to the kerb spot is done (entry side). */
   private atDoor = false
+  /** Total seconds spent in the get-in phases (watchdog, see CONFIG.car.enterTimeout). */
+  private enterT = 0
+  /** Seconds the standing spot has been beyond the cancel distance. */
+  private farT = 0
+  /** Car position when the get-in attempt began (moved-away detection). */
+  private enterAnchorX = 0
+  private enterAnchorZ = 0
+  /** Set when a sequence ends (exit done / aborted / bailed); Cars consumes it to free the seat. */
+  finished = false
   /** Seated rest pose of the rig root inside the seat anchor. */
   private seatBase = new THREE.Vector3()
   /** How far the body leans over toward the door to reach its handle (m). */
@@ -93,6 +103,11 @@ export class CarEntry {
   private doorFading = false
 
   get active() { return this.phase !== 'idle' }
+  /** True during the get-in beats (door → wheel), i.e. an exit is not running. */
+  get entering(): boolean {
+    const p = this.phase
+    return p === 'door' || p === 'climb' || p === 'settle' || p === 'close' || p === 'reach' || p === 'twist' || p === 'wheel'
+  }
   /** True once the script owns the character (physics must not run). */
   get scripted() { return this.phase !== 'idle' }
   /** True when the wheels are allowed to respond to driving input. */
@@ -119,6 +134,11 @@ export class CarEntry {
     this.ctx = ctx
     this.phase = 'door'
     this.t = 0
+    this.enterT = 0
+    this.farT = 0
+    this.finished = false
+    this.enterAnchorX = ctx.car.x
+    this.enterAnchorZ = ctx.car.z
     this.atDoor = false
     const def = ctx.car.rig.def
     const sd = def.seats[ctx.seat] ?? def.seats[0]
@@ -135,9 +155,52 @@ export class CarEntry {
     this.ctx = ctx
     this.phase = 'openOut'
     this.t = 0
+    this.finished = false
     this.atDoor = false
     this.pose = { blend: 1, tuck: 0, reach: 0, twist: 0, steer: 0, lean: 0.06, driver: sd.driver === true }
     this.onDoor?.(ctx.car, ctx.seat, 'open')
+  }
+
+  /** Fast exit (car moving): door flings open, then the body is thrown out. */
+  startBailExit(ctx: EntryCtx) {
+    const def = ctx.car.rig.def
+    const sd = def.seats[ctx.seat] ?? def.seats[0]
+    this.ctx = ctx
+    this.phase = 'bailOut'
+    this.t = 0
+    this.finished = false
+    this.atDoor = false
+    this.pose = { blend: 1, tuck: 0, reach: 0, twist: 0, steer: 0, lean: 0.06, driver: sd.driver === true }
+    this.onDoor?.(ctx.car, ctx.seat, 'open')
+  }
+
+  /**
+   * Abort a get-in attempt cleanly: hand the character back to the world
+   * (scripted off, seat pose dropped), shut the door, go idle. Used by the
+   * watchdog (timeout / car drove away) and by pressing Interact again.
+   * The caller (Cars.step) frees the seat occupancy when it sees the
+   * sequence end with nobody seated.
+   */
+  abortEnter() {
+    const ctx = this.ctx
+    if (!ctx || !this.entering) return
+    const { car, char, seat } = ctx
+    const def = car.rig.def
+    const sd = def.seats[seat] ?? def.seats[0]
+    if (char.group.parent === car.seatAnchor(seat)) this.detach(ctx)
+    char.clearSeatPose()
+    char.velocity.set(0, 0, 0)
+    char.speed = 0
+    if (sd.door !== null) {
+      car.setDoor(sd.door, 0)
+      this.onDoor?.(car, seat, 'shut')
+    }
+    this.doorStrength = 0
+    this.doorFading = false
+    this.pose = { blend: 0, tuck: 0, reach: 0, twist: 0, steer: 0, lean: 0.06, driver: sd.driver === true }
+    this.phase = 'idle'
+    this.ctx = null
+    this.finished = true
   }
 
   /** Abort mid-sequence (e.g. the game is being torn down). */
@@ -157,6 +220,32 @@ export class CarEntry {
     const isDriver = sd.driver === true
     this.t += dt
     this.pose.steer = driving.steer
+
+    // --- get-in watchdog -----------------------------------------------------
+    // The door walk-up used to wait forever for the standing spot (blocking
+    // obstacle, or the car rolled/drove away): the timer reset every frame
+    // while walking and the player stayed scripted with no input. Now the
+    // whole attempt has a hard cap, and before the climb a spot that ends
+    // up far away (the car moved off) cancels it after a short grace.
+    if (this.entering) {
+      this.enterT += dt
+      if (this.enterT > CONFIG.car.enterTimeout) { this.abortEnter(); return }
+      if (this.phase === 'door') {
+        // Far = standing spot unreachable (walk-up) OR the car itself has
+        // moved away from where the attempt began (already at the door,
+        // hand on the handle, and it drives off — the reach code must not
+        // glue the player to a departing car).
+        const spot = this.standWorld(ctx, _spot)
+        const dSpot = !this.atDoor ? Math.hypot(spot.x - char.position.x, spot.z - char.position.z) : 0
+        const dCar = Math.hypot(car.x - this.enterAnchorX, car.z - this.enterAnchorZ)
+        if (dSpot > CONFIG.car.enterCancelDist || dCar > CONFIG.car.enterCancelDist) {
+          this.farT += dt
+          if (this.farT > CONFIG.car.enterCancelGrace) { this.abortEnter(); return }
+        } else {
+          this.farT = 0
+        }
+      }
+    }
 
     switch (this.phase) {
       case 'door': {
@@ -305,6 +394,32 @@ export class CarEntry {
         break
       }
 
+      case 'bailOut': {
+        // GTA-style bail: the hand flings the door open, the body lunges to
+        // the sill, then it is THROWN out sideways into a ragdoll that keeps
+        // most of the car's velocity and braces for the landing. The car
+        // rolls on (handbrake in Cars.step), door left open.
+        car.engineOn = false
+        const frac = this.doorBeat(ctx, def, seat, doorIdx, 0.22, false)
+        const u = clamp01(this.t / S.bailOut)
+        const e = ease(u)
+        const side = this.seatDoorSide(def, seat)
+        this.pose.tuck = Math.sin(clamp01(u) * Math.PI) * 0.8
+        this.pose.lean = 0.06 + 0.45 * frac
+        // Slide from the seat toward the open doorway (overrides the door
+        // beat's own lean-slide for this frame).
+        char.group.position.set(
+          this.seatBase.x + side * 0.52 * e,
+          this.seatBase.y + Math.sin(u * Math.PI) * 0.06 - 0.05 * e,
+          this.seatBase.z,
+        )
+        if (this.t >= S.bailOut) {
+          this.throwOut(ctx)
+          return
+        }
+        break
+      }
+
       case 'shutOut': {
         this.pose.blend = 0
         this.pose.tuck = 0
@@ -325,6 +440,7 @@ export class CarEntry {
           this.onDoor?.(car, seat, 'shut')
           this.phase = 'idle'
           this.ctx = null
+          this.finished = true
           if (c) this.onExited?.(c)
         }
         break
@@ -508,11 +624,13 @@ export class CarEntry {
     const lx = spot.x + (goalX - spot.x) * u
     const lz = spot.z + (goalZ - spot.z) * u
     const cy = Math.cos(car.yaw), sy = Math.sin(car.yaw)
-    char.group.position.set(
-      car.x + lx * cy + lz * sy,
-      char.group.position.y,
-      car.z - lx * sy + lz * cy,
-    )
+    const gx = car.x + lx * cy + lz * sy
+    const gz = car.z - lx * sy + lz * cy
+    // Never teleport-glue the body to a car that has moved away: only step
+    // in from close range. Farther out the watchdog cancels the attempt
+    // and the player simply stays where he is.
+    if (Math.hypot(gx - char.group.position.x, gz - char.group.position.z) > 2.0) return
+    char.group.position.set(gx, char.group.position.y, gz)
   }
 
   /**
@@ -570,6 +688,40 @@ export class CarEntry {
     char.group.rotation.set(0, standYawOf(car.rig.def, seat), 0)
     char.velocity.set(0, 0, 0)
     char.speed = 0
+  }
+
+  /**
+   * The bail-out throw: unparent the rig where it hangs in the doorway,
+   * then ragdoll it with the car's velocity plus an outward fling and a
+   * small upward pop — the ragdoll braces for the ground impact itself.
+   * The door is deliberately left open (the car rolls on empty).
+   */
+  private throwOut(ctx: EntryCtx) {
+    const { car, char, scene, seat } = ctx
+    const def = car.rig.def
+    char.group.getWorldPosition(_spot)
+    const worldYaw = car.yaw + char.group.rotation.y
+    scene.add(char.group)
+    char.group.position.copy(_spot)
+    char.yaw = worldYaw
+    char.group.rotation.set(0, worldYaw, 0)
+    char.clearSeatPose() // scripted=false: the ragdoll may take over now
+    char.grounded = false
+    const side = this.seatDoorSide(def, seat)
+    const cy = Math.cos(car.yaw), sy = Math.sin(car.yaw)
+    // Car-local +X (the door side) in world axes, as in standWorld.
+    const outX = side * cy, outZ = -side * sy
+    const sp = Math.hypot(car.p.vx, car.p.vz)
+    const outSpeed = 2.2 + sp * 0.3
+    const vx = car.p.vx * 0.88 + outX * outSpeed
+    const vz = car.p.vz * 0.88 + outZ * outSpeed
+    char.goRagdoll(vx, vz, CONFIG.car.bailUp)
+    this.doorStrength = 0
+    this.doorFading = false
+    this.phase = 'idle'
+    this.ctx = null
+    this.finished = true
+    this.onExited?.(car)
   }
 
   /** Hand the character back to the world at the standing spot. */

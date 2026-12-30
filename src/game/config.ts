@@ -449,7 +449,18 @@ export const CONFIG = {
       keyTwist: 0.28, // press + twist → engine catches
       handToWheel: 0.42, // hand returns to the rim
       handOff: 0.28, // exit: hands back to the lap
+      bailOut: 0.55, // fast exit: door flings open + body to the sill before the throw
     },
+    // Get-in watchdog: the walk-up phase used to loop forever if the standing
+    // spot was unreachable (or the car rolled away), soft-locking the player
+    // scripted with no input. The attempt now cancels itself cleanly.
+    enterTimeout: 7, // s: hard cap on the whole get-in choreography
+    enterCancelDist: 4.5, // m: standing spot farther than this (pre-climb) …
+    enterCancelGrace: 0.35, // s: …for this long → cancel (the car drove off)
+    // GTA-style bail-out: exiting at/above this speed throws the character
+    // out of the moving car into a ragdoll instead of the calm step-out.
+    bailSpeed: 6, // m/s (~22 km/h)
+    bailUp: 2.2, // m/s upward pop on the throw (the ragdoll braces for the landing)
     // --- the garage --------------------------------------------------------
     // One entry per car MODEL. `norm` maps the raw GLB into the game frame
     // (+Z forward, +X left, +Y up, origin on the ground between the wheels);
