@@ -300,6 +300,11 @@ export const CONFIG = {
     // centred on Tahrir Square and anchored to real district coordinates.
     size: 39000, // terrain/map extent in metres (Tigris + floodplain, no island)
     bound: 18500, // characters clamp inside ±bound on both axes
+    // Hard vertical ceiling (m). Above the tallest tower (~170 m) so normal
+    // play never touches it, but far below the cloud base (1500 m), sky dome
+    // radius (1800 m) and camera far plane (2400 m) so F2 flight can never
+    // climb into empty/glitchy sky or blow up the world coordinates.
+    ceiling: 500,
     seaLevel: 0, // water plane height; the Tigris channel is carved below this
     terrainStep: 8, // global heightfield grid spacing (m) — physics + chunk meshes
     seed: 1968, // deterministic map seed (year the city's known skyline took shape)

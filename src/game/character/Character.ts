@@ -31,6 +31,7 @@ const _cClosest: Vec2 = { x: 0, z: 0 }
 
 const P = CONFIG.player
 const V = CONFIG.world.bound
+const CEIL = CONFIG.world.ceiling
 const STEP = 0.7 // max ledge/step height walked up automatically (0.6 m platforms included)
 /** Body scale (see config): every anatomical length below is ×BS to match the baked rig. */
 const BS = CONFIG.player.bodyScale
@@ -378,7 +379,10 @@ export class Character {
     for (const o of this.rigBones()) this.ragPose.set(o.uuid, o.quaternion.clone())
 
     const p = r.center
-    const gy = this.ground(p.x, p.z, p.y)
+    // Stand up on the surface the body is actually lying on. The plain
+    // terrain sampler would drop the character through a roof onto the
+    // street inside the building (buildings are colliders, not terrain).
+    const gy = this.supportHeightAt(p.x, p.z, p.y)
     // Where the body was pointing: the pelvis' lateral axis projected flat.
     const xAxis = new THREE.Vector3(1, 0, 0).applyQuaternion(this.group.quaternion)
     xAxis.y = 0
@@ -562,7 +566,9 @@ export class Character {
       if (pos.y > this.airPeakY) this.airPeakY = pos.y
       if (!this.rag && this.ragCooldown <= 0 && !this.scripted) {
         const drop = this.airPeakY - pos.y
-        const gy = this.ground(pos.x, pos.z, pos.y)
+        // Measure the drop to the surface that will CATCH the body: a roof
+        // is a platform, so a fall that ends on a rooftop is short.
+        const gy = this.supportHeightAt(pos.x, pos.z, pos.y)
         const total = this.airPeakY - gy
         const R = CONFIG.ragdoll
         const dry = !this.water || this.water.depth(pos.x, pos.z) < 1.2
@@ -724,6 +730,10 @@ export class Character {
     pos.x += this.velocity.x * dt
     pos.z += this.velocity.z * dt
     pos.y += this.velocity.y * dt
+    if (pos.y > CEIL) {
+      pos.y = CEIL
+      if (this.velocity.y > 0) this.velocity.y = 0
+    }
 
     // World bounds act like walls too (with impact)
     let wallImpact = 0
@@ -856,6 +866,10 @@ export class Character {
     pos.x += this.velocity.x * dt
     pos.z += this.velocity.z * dt
     pos.y += this.velocity.y * dt
+    if (pos.y > CEIL) {
+      pos.y = CEIL
+      if (this.velocity.y > 0) this.velocity.y = 0
+    }
 
     // World bounds and solid geometry still stop you.
     if (pos.x > V) { pos.x = V; this.velocity.x = Math.min(0, this.velocity.x) }
@@ -899,6 +913,10 @@ export class Character {
     pos.x += this.velocity.x * dt
     pos.z += this.velocity.z * dt
     pos.y += this.velocity.y * dt
+    if (pos.y > CEIL) {
+      pos.y = CEIL
+      if (this.velocity.y > 0) this.velocity.y = 0
+    }
 
     // World bounds still act as walls (the map edge, not an invisible fence
     // you can ghost through).
