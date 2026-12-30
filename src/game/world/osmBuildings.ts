@@ -168,7 +168,9 @@ export function buildOsmBuildingsForChunk(
       const roofColor = colorVariation(color, 0.14)
       for (let t = 0; t + 2 < tris.length; t += 3) {
         const a = ring[tris[t]], bb = ring[tris[t + 1]], c = ring[tris[t + 2]]
-        builder.tri(a.x, top, a.z, bb.x, top, bb.z, c.x, top, c.z, roofColor, 1, 0, 1, 0)
+        // Ear-clip triangles are CCW in (x,z); with +Y up that winds clockwise
+        // from above (back-face culled), so emit them reversed to face the sky.
+        builder.tri(a.x, top, a.z, c.x, top, c.z, bb.x, top, bb.z, roofColor, 1, 0, 1, 0)
       }
       const parH = 0.55
       for (let i = 0; i < n; i++) {

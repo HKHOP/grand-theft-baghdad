@@ -231,6 +231,33 @@ const fail = (msg) => { failures++; console.log('FAIL:', msg) }
   if (tested >= 20 && agreeNew <= agreeOld) fail('staircase colliders no better than the old single AABB')
 }
 
+// --- 4c. Upward-facing roofs are wound front-face up (visible from above) ----
+{
+  let checked = 0, bad = 0, upTris = 0
+  for (const [cx, cz] of [[4, -6], [2, -1], [8, -1], [-20, -12], [10, 4]]) {
+    const fab = buildOsmBuildingsForChunk(terrain, bnet, cx, cz)
+    if (!fab) continue
+    const geo = fab.builder.build()
+    const pos = geo.getAttribute('position'), nrm = geo.getAttribute('normal')
+    const idx = geo.getIndex()
+    for (let i = 0; i < idx.count; i += 3) {
+      const ia = idx.getX(i), ib = idx.getX(i + 1), ic = idx.getX(i + 2)
+      if (nrm.getY(ia) < 0.9) continue
+      upTris++
+      const ax = pos.getX(ia), ay = pos.getY(ia), az = pos.getZ(ia)
+      const bx = pos.getX(ib), by = pos.getY(ib), bz = pos.getZ(ib)
+      const cx2 = pos.getX(ic), cy2 = pos.getY(ic), cz2 = pos.getZ(ic)
+      const ny = (bz - az) * (cx2 - ax) - (bx - ax) * (cz2 - az)
+      if (Math.abs(ny) < 1e-9) continue
+      checked++
+      if (ny <= 0) bad++
+    }
+  }
+  console.log(`roofs: ${checked} upward triangles checked across 5 chunks (${upTris} tagged up), ${bad} wound backwards`)
+  if (checked < 100) fail('too few upward roof faces built to verify')
+  if (bad > 0) fail(`${bad} upward-facing roof triangles are wound backwards (invisible from above)`)
+}
+
 // --- 5. Bridge promotion on the real river -----------------------------------
 {
   let promoted = 0
