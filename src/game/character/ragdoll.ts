@@ -514,8 +514,18 @@ export class Ragdoll {
     // Constraint + contact corrections now feed back into the velocity, so
     // the body absorbs a landing instead of fighting it.
     const inv = 1 / h
+    const maxV = C.maxSpeed
     for (let i = 0; i < N; i++) {
       V[i].copy(P[i]).sub(X0[i]).multiplyScalar(inv)
+      // HORIZONTAL speed cap: a body flung sideways faster than this can step
+      // into a wall box and be pushed out the far face ("bounced to the other
+      // side"). Vertical is left alone so real falls keep their speed.
+      const hs = Math.hypot(V[i].x, V[i].z)
+      if (hs > maxV) {
+        const k = maxV / hs
+        V[i].x *= k
+        V[i].z *= k
+      }
       if (this.touching[i]) {
         // dry friction on the contact: scrub the horizontal slide
         const fr = Math.max(0, 1 - C.groundFriction * h)

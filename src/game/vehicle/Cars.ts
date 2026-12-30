@@ -162,8 +162,10 @@ export class Cars {
     this.occ[ci][seat] = ''
     const fwdX = Math.sin(car.yaw), fwdZ = Math.cos(car.yaw)
     const out = E.push + impact * E.pushPerSpeed
-    const vx = car.p.vx * 0.5 + fwdX * out
-    const vz = car.p.vz * 0.5 + fwdZ * out
+    // Only a light share of the car's own velocity: it is thrown forward
+    // through the glass, not fired at the wall at the car's speed.
+    const vx = car.p.vx * 0.1 + fwdX * out
+    const vz = car.p.vz * 0.1 + fwdZ * out
     // The local player's choreography/seat state has to let go too.
     if (this.driving === car) {
       this.entry.cancel()

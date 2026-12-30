@@ -289,8 +289,8 @@ console.log('\n6. a fast crash throws the driver through the windscreen')
     check('a 76 km/h crash ejects the driver', fast.ejected.length === 1, `${fast.ejected.length} ejected`)
     const e = fast.ejected[0]
     const launch = e ? Math.hypot(e.vx, e.vz) : 0
-    check('the driver is thrown out hard enough to fly',
-      e && launch > 6 && e.vy > 2,
+    check('the driver is thrown out but not fired like a bullet',
+      e && launch > 3 && launch <= 6 && e.vy > 2,
       e ? `${fmt(launch, 1)} m/s forward, ${fmt(e.vy, 1)} up` : 'none')
     // It has to read as a violent throw, not a moon launch (measured 14.9 m/s
     // at this speed before the ejection push was cut back).

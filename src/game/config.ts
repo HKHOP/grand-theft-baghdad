@@ -526,9 +526,9 @@ export const CONFIG = {
       // Kept modest on purpose: the impact velocity is already halved into the
       // launch, so a big push here sent the driver off like a rocket (14.9 m/s
       // at a 76 km/h crash before; 8.8 m/s now).
-      push: 3.0, // m/s thrown forward on top of the car's own velocity
-      pushPerSpeed: 0.35, // extra m/s per m/s of impact speed
-      up: 3.4, // m/s upward
+      push: 1.8, // m/s thrown forward on top of the car's own velocity
+      pushPerSpeed: 0.12, // extra m/s per m/s of impact speed
+      up: 4.5, // m/s upward — the arc does the work, not the forward speed
       shards: 34, // glass pieces in the burst
     },
     // Soothing a blown-up car: the paint burns off to soot.
@@ -728,6 +728,10 @@ export const CONFIG = {
     getUpBlendIn: 0.32, // s morphing out of the frozen ragdoll pose
     getUpBlendOut: 0.28, // s cross-fading into the walk animation
     knockThreshold: 2.5, // m/s impact (car hits etc.) that triggers a ragdoll
+    // Cap on how fast a particle may move HORIZONTALLY. Faster than this the
+    // solver can step a limb into a wall box and pop it out the far face; no
+    // throw in the game needs more. Vertical fall speed is not capped.
+    maxSpeed: 14,
   },
   hud: {
     radarRange: 110, // metres from the player to the radar edge (real-scale blocks)

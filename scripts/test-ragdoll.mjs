@@ -197,6 +197,21 @@ console.log('\n4. world collisions: box tops and walls')
     else break
   }
   check('the body cannot pass through a wall', maxX < 3 + 0.25, `furthest particle x=${fmt(maxX)} (wall at 3)`)
+
+  // The same wall, hit at the speed cap (a body flung out through a windscreen
+  // must never pop out the far side — the "bounced to the other side" bug).
+  const thin = { minX: 3, maxX: 3.4, minZ: -5, maxZ: 5, height: 3 }
+  const c3 = mkChar(() => 0, [thin])
+  c3.group.position.set(2.2, 1.2, 0)
+  c3.goRagdoll(CONFIG.ragdoll.maxSpeed * 1.6, 1, 0)
+  let overX = -1e9
+  for (let i = 0; i < 60 * 3; i++) {
+    c3.step(DT, wish, false, false)
+    if (c3.ragdolling) for (const p of c3.rag.pos) overX = Math.max(overX, p.x)
+    else break
+  }
+  check('a body flung at the speed cap stays on the near side of a thin wall',
+    overX < 3 + 0.25, `furthest particle x=${fmt(overX)} (wall 3.0–3.4)`)
 }
 
 // =========================================================================
