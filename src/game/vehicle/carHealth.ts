@@ -129,6 +129,17 @@ export class CarHealth {
     return out
   }
 
+  /**
+   * Light the car on fire with a given fuse (a blast nearby, not a hit).
+   * Returns false when it is already burning or gone.
+   */
+  ignite(fuseSeconds: number): boolean {
+    if (this.exploded || this.burning) return false
+    this.stage = 'burning'
+    this.fuse = Math.max(0.2, fuseSeconds)
+    return true
+  }
+
   private blowUp(out: CrashOutcome) {
     this.exploded = true
     this.stage = 'exploded'

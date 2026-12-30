@@ -131,6 +131,7 @@ export class Cars {
   private fx: CarFx | null = null
   private burners: Array<ReturnType<CarFx['newBurner']>> = []
   private wasBurning: boolean[] = []
+  private wasExploded: boolean[] = []
   /** A car that just blew up this step (the session clears it). */
   exploded: Car | null = null
 
@@ -197,7 +198,12 @@ export class Cars {
       const k = 1 - d / E.carRadius
       const nx = d > 0.01 ? dx / d : 1, nz = d > 0.01 ? dz / d : 0
       other.p.applyImpulse(nx * E.push * other.mass * k, nz * E.push * other.mass * k, other.x, other.z)
-      other.health.crash(90 * k, () => 1) // damage, but not a second boom
+      other.health.crash(90 * k, () => 1) // structural damage, no instant second boom
+      // Chain reaction: the blast lights the cars around it on a short fuse,
+      // so one explosion can walk down a row of parked cars.
+      if (d <= E.chainRadius && !other.health.exploded) {
+        other.health.ignite(E.chainFuse * (0.55 + 0.45 * (d / E.chainRadius)))
+      }
     }
   }
 
@@ -587,6 +593,7 @@ export class Cars {
     const fx = this.ensureFx()
     while (this.burners.length < this.list.length) this.burners.push(fx.newBurner())
     while (this.wasBurning.length < this.list.length) this.wasBurning.push(false)
+    while (this.wasExploded.length < this.list.length) this.wasExploded.push(false)
     for (let ci = 0; ci < this.list.length; ci++) {
       const car = this.list[ci]
       const h = car.health
@@ -594,7 +601,14 @@ export class Cars {
         h.smokeLevel, h.fireLevel, this.burners[ci])
       if (h.burning && !this.wasBurning[ci]) this.env.onFire?.(car.x, car.y + 0.6, car.z)
       this.wasBurning[ci] = h.burning
-      if (h.tick(dt)) this.detonate(car, ci)
+      h.tick(dt) // burns the fuse down
+      // Blow it up the first frame it is gone — whether the fuse ran out or the
+      // hit itself killed it. Reached by every car, so the blast that ignites a
+      // neighbour chains into HIS explosion too.
+      if (h.exploded && !this.wasExploded[ci]) {
+        this.wasExploded[ci] = true
+        this.detonate(car, ci)
+      }
     }
     fx.update(dt)
 

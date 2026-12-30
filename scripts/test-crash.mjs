@@ -356,5 +356,45 @@ console.log('\n7. an exploded car turns to soot')
     `rider material ${rider.material === riderMat ? 'untouched' : 'replaced'}, g=${riderMat.color.g.toFixed(2)}`)
 }
 
+console.log('\n8. an explosion chains down the parked cars')
+{
+  const scene = new THREE.Scene()
+  const explodedAt = []
+  const fires = []
+  const cars = new Cars({
+    scene, colliders: [], ground: flat, surface: asphalt,
+    onExplode: (x, y, z) => explodedAt.push({ x, z }),
+    onFire: (x, y, z) => fires.push({ x, z }),
+  })
+  // Three cars in a row: 0 - 6 m - 6 m, plus one far away (25 m).
+  const xs = [0, 6, 12, 40]
+  for (const x of xs) {
+    const car = new Car(mockRig('sports'))
+    car.placeAt(x, 0, 0, flat)
+    cars.list.push(car)
+  }
+  const char = new Character('P', 0x2e7d6b, [], flat, null)
+  char.spawn(0, 0, 0)
+  // Blow up the first car.
+  cars.list[0].health.crash(160, () => 0)
+  check('the first car exploded on its hit', cars.list[0].health.exploded)
+  // Step the sim: the two neighbours should catch fire with a short fuse.
+  let chainBooms = 0
+  for (let i = 0; i < 60 * 6; i++) {
+    cars.step(DT, char, { moveX: 0, moveZ: 0, handbrake: false, run: false }, 'host')
+    if (i === 30) {
+      check('the neighbours are lit by the blast', cars.list[1].health.burning && cars.list[2].health.burning,
+        `car1 fuse ${fmt(cars.list[1].health.fuse, 2)} s, car2 ${fmt(cars.list[2].health.fuse, 2)} s`)
+      check('the car far away is untouched', cars.list[3].health.stage === 'ok', cars.list[3].health.stage)
+    }
+    chainBooms = cars.list.filter((c) => c.health.exploded).length
+  }
+  check('every car in the chain ended up exploding', chainBooms === 3, `${chainBooms} of 3 exploded`)
+  check('the far car still never blew up', !cars.list[3].health.exploded && cars.list[3].health.stage === 'ok',
+    cars.list[3].health.stage)
+  check('each blast reported (a chain means several booms)', explodedAt.length >= 3, `${explodedAt.length} explosions`)
+  check('the fires were announced (the pop sound)', fires.length >= 2, `${fires.length} fires`)
+}
+
 console.log(failures === 0 ? '\nALL CRASH CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`)
 process.exit(failures === 0 ? 0 : 1)

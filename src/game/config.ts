@@ -537,6 +537,8 @@ export const CONFIG = {
     explosion: {
       radius: 11, // m: everyone inside this dies (GTA: no half measures)
       carRadius: 18, // m: cars inside take damage
+      chainRadius: 14, // m: cars this close are lit by the blast (chain reaction)
+      chainFuse: 1.6, // s: longest fuse for a car caught in a blast (closer = faster)
       carDamage: 0.7, // structural damage dealt to those cars
       push: 16, // m/s shove on anything nearby
       shake: 1.1, // camera shake strength at the centre
