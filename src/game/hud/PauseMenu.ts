@@ -31,6 +31,15 @@ export interface PauseOptions {
   onResetCamera: () => void
   onQuality: (q: Quality) => void
   onSensitivity: (v: number) => void
+  /** GPS: set the destination (a map click) / clear it. */
+  onWaypoint: (x: number, z: number) => void
+  onClearWaypoint: () => void
+  /** Current destination, route and remaining distance (for the map). */
+  gps: () => {
+    waypoint: { x: number; z: number } | null
+    route: ReadonlyArray<{ x: number; z: number }> | null
+    remaining: number
+  }
 }
 
 interface PauseRow {
@@ -396,9 +405,13 @@ export class PauseMenu {
     const canvas = this.detailEl.querySelector<HTMLCanvasElement>('canvas.pause-map')
     const f = this.frame ?? this.opts.getFrame()
     if (!canvas) return
+    const gps = this.opts.gps()
     const res = drawWorldMap(canvas, this.opts.map, {
       x: f.x, z: f.z, yaw: f.yaw, peers: f.peers, camera: { ...this.mapCam },
+      route: gps.route,
+      waypoint: gps.waypoint,
     })
+    this.updateDestBadge()
     if (res) {
       this.updateZoomBadge(res.zoom)
       // High-detail map chunks are generated incrementally; keep painting.
@@ -416,6 +429,17 @@ export class PauseMenu {
     const cssW = canvas.clientWidth, cssH = canvas.clientHeight
     const base = mapBaseScale(cssW, cssH, this.opts.map.half)
     return { cssW, cssH, base, scale: base * this.mapCam.zoom }
+  }
+
+  /** "Dest 1.2 km" in the map's badge row, or hidden with no destination. */
+  private updateDestBadge() {
+    const badge = this.detailEl.querySelector<HTMLElement>('.pmap-dest')
+    if (!badge) return
+    const g = this.opts.gps()
+    if (!g.waypoint) { badge.hidden = true; return }
+    badge.hidden = false
+    const m = g.remaining
+    badge.textContent = `Dest ${m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 5) * 5} m`}`
   }
 
   private updateZoomBadge(zoom = this.mapCam.zoom) {
@@ -481,6 +505,10 @@ export class PauseMenu {
     else if (action === 'out') this.zoomBy(1 / 1.4)
     else if (action === 'me') this.centerOnPlayer()
     else if (action === 'reset') this.resetMapView()
+    else if (action === 'clear') {
+      this.opts.onClearWaypoint()
+      this.requestMapDraw()
+    }
   }
 
   private bindMapCanvas(canvas: HTMLCanvasElement) {
@@ -582,13 +610,17 @@ export class PauseMenu {
     const g = this.mapGesture
     if (this.mapPointers.size === 0) {
       canvas.classList.remove('dragging')
-      if (g && e.type === 'pointerup' && g.pointerType === 'touch' && !g.moved && performance.now() - g.downT < 320) {
+      // A tap / click that did not pan: set the GPS destination there.
+      if (g && e.type === 'pointerup' && !g.moved) {
         const now = performance.now()
-        if (now - this.mapLastTap.t < 360 && Math.hypot(e.clientX - this.mapLastTap.x, e.clientY - this.mapLastTap.y) < 36) {
+        const isDoubleTap = g.pointerType === 'touch' && now - this.mapLastTap.t < 360 &&
+          Math.hypot(e.clientX - this.mapLastTap.x, e.clientY - this.mapLastTap.y) < 36
+        if (isDoubleTap) {
           this.mapLastTap.t = 0
           this.zoomBy(1.9, e.clientX, e.clientY, canvas)
         } else {
-          this.mapLastTap = { t: now, x: e.clientX, y: e.clientY }
+          if (g.pointerType === 'touch') this.mapLastTap = { t: now, x: e.clientX, y: e.clientY }
+          this.setWaypointAt(canvas, e.clientX, e.clientY)
         }
       }
       this.mapGesture = null
@@ -596,6 +628,16 @@ export class PauseMenu {
       const p = [...this.mapPointers.values()][0]
       this.beginMapPan(canvas, p.x, p.y, true, 'touch', 0)
     }
+  }
+
+  /** Convert a click on the map canvas to a world point and set the GPS there. */
+  private setWaypointAt(canvas: HTMLCanvasElement, clientX: number, clientY: number) {
+    const rect = canvas.getBoundingClientRect()
+    const { cssW, cssH, scale } = this.mapMetrics(canvas)
+    const wx = this.mapCam.cx + (clientX - rect.left - cssW / 2) / scale
+    const wz = this.mapCam.cz + (clientY - rect.top - cssH / 2) / scale
+    this.opts.onWaypoint(wx, wz)
+    this.requestMapDraw()
   }
 
   private onMapWheel = (e: WheelEvent) => {
@@ -651,7 +693,9 @@ export class PauseMenu {
       append(b2, el('b', '', 'Position'), ' ', `${f.x.toFixed(1)}, ${f.z.toFixed(1)}`)
       const b3 = el('span', 'pmap-badge pmap-zoom')
       b3.textContent = `${this.mapCam.zoom < 10 ? this.mapCam.zoom.toFixed(1) : Math.round(this.mapCam.zoom)}×`
-      append(badges, b1, b2, b3)
+      const b4 = el('span', 'pmap-badge pmap-dest')
+      b4.hidden = true
+      append(badges, b1, b2, b3, b4)
       mapWrap.appendChild(badges)
       const ctrls = el('div', 'pmap-ctrls')
       const mapBtn = (action: string, glyph: string, label: string) => {
@@ -667,9 +711,12 @@ export class PauseMenu {
         mapBtn('out', '−', 'Zoom out'),
         mapBtn('me', '⌖', 'Centre on me'),
         mapBtn('reset', '⤢', 'Show whole city'),
+        mapBtn('clear', '✕', 'Clear the GPS destination'),
       )
       mapWrap.appendChild(ctrls)
-      const tip = el('div', 'pmap-tip', this.opts.isTouch ? 'Drag to pan · pinch / double-tap to zoom' : 'Drag to pan · scroll or + / − to zoom')
+      const tip = el('div', 'pmap-tip', this.opts.isTouch
+        ? 'Drag to pan · pinch / double-tap to zoom · tap to set a destination'
+        : 'Drag to pan · scroll or + / − to zoom · click to set a destination')
       mapWrap.appendChild(tip)
       wrap.appendChild(mapWrap)
       this.bindMapCanvas(canvas)

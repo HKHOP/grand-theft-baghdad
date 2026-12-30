@@ -79,6 +79,15 @@ export class Minimap {
     this.ctx = ctx
   }
 
+  /** GPS route (road polyline) + destination pin, or null to clear. */
+  private route: ReadonlyArray<{ x: number; z: number }> | null = null
+  private waypoint: { x: number; z: number } | null = null
+
+  setRoute(route: ReadonlyArray<{ x: number; z: number }> | null, waypoint: { x: number; z: number } | null) {
+    this.route = route
+    this.waypoint = waypoint
+  }
+
   /** Push a peer blip for the next render (reuses the internal buffer). */
   addBlip(x: number, z: number, color: number) {
     const b = this.blipBuf[this.blipCount]
@@ -295,6 +304,72 @@ export class Minimap {
     }
     ctx.globalAlpha = 1
     this.blipCount = 0
+
+    // 7b. GPS: the route along the streets around us + the destination pin
+    //     (clamped to the rim with an arrow when it is out of radar range).
+    if (this.route && this.route.length > 1) {
+      ctx.save()
+      ctx.lineJoin = 'round'
+      ctx.lineCap = 'round'
+      ctx.beginPath()
+      let started = false
+      for (const p of this.route) {
+        if (!inRange(p.x, p.z, 60)) { started = false; continue }
+        const X = sx(p.x, p.z), Y = sy(p.x, p.z)
+        if (!started) { ctx.moveTo(X, Y); started = true } else ctx.lineTo(X, Y)
+      }
+      ctx.lineWidth = 6.5
+      ctx.strokeStyle = 'rgba(6, 16, 26, 0.62)'
+      ctx.stroke()
+      ctx.lineWidth = 4
+      ctx.strokeStyle = '#3fd0ff'
+      ctx.stroke()
+      ctx.restore()
+    }
+    if (this.waypoint) {
+      const rawX = sx(this.waypoint.x, this.waypoint.z)
+      const rawY = sy(this.waypoint.x, this.waypoint.z)
+      const pad = 15
+      const off = rawX < pad || rawX > cssW - pad || rawY < pad || rawY > cssH - pad
+      const px2 = clamp(rawX, pad, cssW - pad)
+      const py2 = clamp(rawY, pad, cssH - pad)
+      ctx.save()
+      if (off) {
+        // Out of range: an arrow on the rim pointing the way.
+        const ang = Math.atan2(rawY - cy, rawX - cx)
+        ctx.translate(px2, py2)
+        ctx.rotate(ang)
+        ctx.beginPath()
+        ctx.moveTo(6.5, 0)
+        ctx.lineTo(-4, -5.5)
+        ctx.lineTo(-4, 5.5)
+        ctx.closePath()
+        ctx.fillStyle = '#ff4d5a'
+        ctx.fill()
+        ctx.lineWidth = 1.4
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)'
+        ctx.stroke()
+      } else {
+        // In range: a teardrop pin.
+        const r = 6
+        ctx.translate(px2, py2)
+        ctx.beginPath()
+        ctx.moveTo(0, 0)
+        ctx.lineTo(-r * 0.62, -r * 1.1)
+        ctx.arc(0, -r * 1.55, r * 0.85, Math.PI * 0.72, Math.PI * 0.28, true)
+        ctx.closePath()
+        ctx.fillStyle = '#ff4d5a'
+        ctx.fill()
+        ctx.lineWidth = 1.6
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)'
+        ctx.stroke()
+        ctx.beginPath()
+        ctx.arc(0, -r * 1.55, r * 0.3, 0, Math.PI * 2)
+        ctx.fillStyle = '#ffffff'
+        ctx.fill()
+      }
+      ctx.restore()
+    }
 
     // 8. Player arrow (centred, points where the character faces)
     const pfx = Math.sin(yaw), pfz = Math.cos(yaw)

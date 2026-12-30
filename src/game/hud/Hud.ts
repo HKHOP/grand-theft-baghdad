@@ -37,6 +37,12 @@ export interface HudFrame {
   rpm?: number
   /** Health fraction 0….1 (1 = untouched, 0 = dead). */
   hp?: number
+  /** GPS: the route, its destination, and the metres left along it. */
+  gps?: {
+    route: ReadonlyArray<{ x: number; z: number }> | null
+    waypoint: { x: number; z: number } | null
+    remaining: number
+  }
   peers: HudPeerBlip[]
 }
 
@@ -88,6 +94,8 @@ export class Hud {
   private subNextAt = 0
 
   private speedoOn = false
+  private gpsEl: HTMLElement
+  private lastGpsText = ''
   private hpBarEl: HTMLElement
   private lastHp = -1
   private lastKmh = -1
@@ -122,6 +130,7 @@ export class Hud {
       <div class="radar">
         <canvas class="radar-map" aria-hidden="true"></canvas>
         <div class="radar-bars" aria-hidden="true"><i class="bar-hp"></i><i class="bar-ar"></i><i class="bar-sp"></i></div>
+        <div class="gps-dist" hidden></div>
       </div>
       <div class="location"></div>
       <div class="veh-prompt" aria-live="polite">
@@ -141,6 +150,7 @@ export class Hud {
     this.subEl = q('.subtitle')
     this.locationEl = q('.location')
     this.hpBarEl = q('.bar-hp')
+    this.gpsEl = q('.gps-dist')
     this.promptEl = q('.veh-prompt')
     this.promptKeyEl = q('.veh-key')
     this.promptTextEl = q('.veh-text')
@@ -290,7 +300,22 @@ export class Hud {
     if (this.radarAcc >= 1 / CONFIG.hud.radarHz) {
       this.radarAcc = 0
       for (const p of f.peers) this.minimap.addBlip(p.x, p.z, p.color)
+      this.minimap.setRoute(f.gps?.route ?? null, f.gps?.waypoint ?? null)
       this.minimap.render(f.x, f.z, f.yaw, f.camYaw)
+    }
+
+    // GPS distance readout under the radar (hidden with no destination).
+    if (f.gps) {
+      const has = !!f.gps.waypoint
+      if (this.gpsEl.hidden === has) this.gpsEl.hidden = !has
+      if (has) {
+        const m = f.gps.remaining
+        const text = m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 5) * 5} m`
+        if (text !== this.lastGpsText) {
+          this.lastGpsText = text
+          this.gpsEl.textContent = text
+        }
+      }
     }
   }
 

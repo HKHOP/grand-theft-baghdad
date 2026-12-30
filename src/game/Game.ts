@@ -22,6 +22,7 @@ import wastedUrl from './assets/wasted.mp3?url'
 import { createSfx } from './audio/Sfx'
 import { CarAudio } from './audio/CarAudio'
 import { PauseMenu, type PauseFrame } from './hud/PauseMenu'
+import { Gps } from './hud/Gps'
 import { zoneNameAt } from './world/zones'
 import { Cars } from './vehicle/Cars'
 import { CarCamera } from './vehicle/CarCamera'
@@ -231,6 +232,8 @@ export function createGame(
     peers.delete(id)
     updatePlayersHud()
   }
+  /** GPS: destination + the driving route to it (drawn on the map and radar). */
+  const gps = new Gps()
   let pauseMenu: PauseMenu | null = null
   const updatePlayersHud = () => {
     pauseMenu?.refresh()
@@ -384,6 +387,14 @@ export function createGame(
     onResetCamera: () => { resetCamera() },
     onQuality: applyQuality,
     onSensitivity: applySensitivity,
+    // GPS: a click on the pause map sets the destination; the route runs
+    // along the real streets (world/roadRouter.ts).
+    onWaypoint: (wx, wz) => {
+      const okHit = gps.setWaypoint(wx, wz, focus.x, focus.z)
+      if (!okHit) hud.subtitle([{ text: 'No road near there', accent: 'amber' }, ' — pick a street'])
+    },
+    onClearWaypoint: () => gps.clear(),
+    gps: () => ({ waypoint: gps.waypoint, route: gps.route?.points ?? null, remaining: gps.remaining }),
   })
 
   // --- Multiplayer ------------------------------------------------------
@@ -698,6 +709,9 @@ export function createGame(
     // respawn → reveal). It runs on real time in tick().
     if (local.health.dead && !deathScreen.active) startDeath()
 
+    // GPS: re-route as we move, clear on arrival.
+    gps.update(dt, focus.x, focus.z)
+
     sessionTime += dt
     const rideCar = cars.driving ?? (isClient && selfCar !== null ? cars.list[selfCar] : null)
     kmh = rideCar ? Math.abs(rideCar.speed) * 3.6 : Math.hypot(local.velocity.x, local.velocity.z) * 3.6
@@ -949,6 +963,7 @@ export function createGame(
       gear: car?.gear ?? cars.driveInfo.gear,
       rpm: car?.rpm ?? cars.driveInfo.rpm,
       hp: local.health.fraction,
+      gps: { route: gps.route?.points ?? null, waypoint: gps.waypoint, remaining: gps.remaining },
       peers: blipBuf,
     })
 

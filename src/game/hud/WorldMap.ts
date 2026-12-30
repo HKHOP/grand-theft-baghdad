@@ -28,6 +28,9 @@ export interface WorldMapView {
   peers: WorldMapPeer[]
   /** Optional pan/zoom; defaults to the whole-city view. */
   camera?: WorldMapCamera
+  /** GPS: the driving route (road polyline) and its destination pin. */
+  route?: ReadonlyArray<{ x: number; z: number }> | null
+  waypoint?: { x: number; z: number } | null
 }
 
 export interface WorldMapDrawResult {
@@ -638,6 +641,49 @@ export function drawWorldMap(canvas: HTMLCanvasElement, map: WorldMapData, view:
       drawHalod(c.text, lx, ly, 'center', 'rgba(84, 64, 34, 0.95)', 'rgba(250, 244, 228, 0.9)', 2.6)
       shown++
     }
+  }
+
+  // GPS route + destination pin (under the player arrow, over the streets).
+  if (view.route && view.route.length > 1) {
+    ctx.save()
+    ctx.lineJoin = 'round'
+    ctx.lineCap = 'round'
+    const path = () => {
+      ctx.beginPath()
+      for (let i = 0; i < view.route!.length; i++) {
+        const p = view.route![i]
+        const X = sx(p.x), Y = sy(p.z)
+        if (i === 0) ctx.moveTo(X, Y); else ctx.lineTo(X, Y)
+      }
+    }
+    ctx.lineWidth = Math.max(5, Math.min(11, scale * 9))
+    ctx.strokeStyle = 'rgba(10, 20, 30, 0.55)'
+    path(); ctx.stroke()
+    ctx.lineWidth = Math.max(3, Math.min(7, scale * 6))
+    ctx.strokeStyle = '#3fd0ff'
+    path(); ctx.stroke()
+    ctx.restore()
+  }
+  if (view.waypoint) {
+    const X = sx(view.waypoint.x), Y = sy(view.waypoint.z)
+    const r = Math.max(7, Math.min(13, 5 + scale * 26))
+    ctx.save()
+    // Teardrop pin: a disc with a point at the bottom, GTA-style.
+    ctx.beginPath()
+    ctx.moveTo(X, Y)
+    ctx.lineTo(X - r * 0.62, Y - r * 1.1)
+    ctx.arc(X, Y - r * 1.55, r * 0.85, Math.PI * 0.72, Math.PI * 0.28, true)
+    ctx.closePath()
+    ctx.fillStyle = '#ff4d5a'
+    ctx.fill()
+    ctx.lineWidth = 2
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)'
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.arc(X, Y - r * 1.55, r * 0.32, 0, Math.PI * 2)
+    ctx.fillStyle = '#ffffff'
+    ctx.fill()
+    ctx.restore()
   }
 
   // Player arrow — points where the character faces (north-up world).

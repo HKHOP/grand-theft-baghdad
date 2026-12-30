@@ -175,6 +175,14 @@
 .radar-bars .bar-hp { width: 42%; background: rgba(88, 190, 92, 0.94); }
 .radar-bars .bar-ar { width: 30%; background: rgba(66, 154, 224, 0.94); }
 .radar-bars .bar-sp { width: 28%; background: rgba(230, 193, 64, 0.94); }
+/* GPS destination distance, riding under the radar bars. */
+.radar .gps-dist {
+  position: absolute; left: 0; bottom: -21px;
+  font-size: 13px; font-weight: 800; letter-spacing: 0.06em;
+  color: #3fd0ff; text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85), 0 0 2px rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+}
+.radar .gps-dist[hidden] { display: none; }
 
 /* ---------- Bottom-right: location script ---------- */
 .location {
