@@ -1,7 +1,8 @@
 import * as THREE from 'three'
 import { CONFIG } from '../config'
 import { BRIDGES } from './bridges'
-import { DISTRICTS, RIVER_HALF, SPAWN, TAHRIR_SQUARE, districtLots, tigrisX } from './districts'
+import { DISTRICTS, SPAWN, TAHRIR_SQUARE, districtLots } from './districts'
+import { riverInfoAt } from './tigris'
 import { LANDMARKS } from './landmarks'
 import { BUILDING_PALETTES, colorVariation } from './palettes'
 import { districtHasLocalGrid, mainRoadClearance, streetWidth } from './roads'
@@ -77,9 +78,10 @@ function pickHouse(style: DistrictStyle, lotMax: number, h2: number, h3: number,
 /** True when a footprint centred at (x,z) is clear of water, reserves and main roads. */
 function lotFree(terrain: Terrain, d: DistrictDef, x: number, z: number, r: number): boolean {
   if (terrain.meshHeightAt(x, z) < 1.5) return false
-  if (Math.abs(x - tigrisX(z)) < RIVER_HALF + 85) return false
+  const ri = riverInfoAt(x, z)
+  if (ri.dist < ri.half + 85) return false
   // Buildings stay on the same bank as their district centre.
-  if ((x >= tigrisX(z)) !== (d.x >= tigrisX(d.z))) return false
+  if (ri.side !== riverInfoAt(d.x, d.z).side) return false
   if (Math.hypot(x - SPAWN.x, z - SPAWN.z) < 70 + r) return false
   if (Math.hypot(x - TAHRIR_SQUARE.x, z - TAHRIR_SQUARE.z) < TAHRIR_SQUARE.clear + r) return false
   for (const l of LANDMARKS) {
@@ -249,7 +251,8 @@ function chunkTrees(terrain: Terrain, cx: number, cz: number, seed: number): Tre
   const inside = (x: number, z: number) => x >= minX && x < maxX && z >= minZ && z < maxZ
   const treeFree = (x: number, z: number, pad: number) => {
     if (terrain.meshHeightAt(x, z) < 1.5) return false
-    if (Math.abs(x - tigrisX(z)) < RIVER_HALF + 55) return false
+    const ri = riverInfoAt(x, z)
+    if (ri.dist < ri.half + 55) return false
     if (Math.hypot(x - SPAWN.x, z - SPAWN.z) < 38) return false
     for (const l of LANDMARKS) if (Math.hypot(x - l.x, z - l.z) < l.reserve + pad) return false
     if (mainRoadClearance(x, z) < pad) return false

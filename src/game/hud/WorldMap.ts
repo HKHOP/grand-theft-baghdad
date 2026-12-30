@@ -2,6 +2,8 @@ import type { Road, WorldMapData } from '../world/types'
 import { vegetationAt } from '../world/baghdadVegetation'
 import { mapHeightAt } from '../world/mapTerrain'
 import { ROAD_STYLES, roadNetwork } from '../world/RoadNetwork'
+import { buildingNetwork } from '../world/BuildingNetwork'
+import { TIGRIS_POINTS } from '../world/tigrisPoints'
 import { placeIndex } from '../world/PlaceIndex'
 import type { Terrain } from '../world/terrain'
 
@@ -310,6 +312,52 @@ export function drawWorldMap(canvas: HTMLCanvasElement, map: WorldMapData, view:
     }
   }
 
+
+  // 4b. The Tigris as a crisp vector band along the real OSM centreline,
+  // each reach at its measured width (the terrain layer alone softens it
+  // away at whole-city zoom). Bridges/roads draw over it below.
+  ctx.lineCap = 'round'
+  for (let pass = 0; pass < 2; pass++) {
+    ctx.strokeStyle = pass === 0 ? '#90becd' : '#4f95b3'
+    for (let i = 0; i + 1 < TIGRIS_POINTS.length; i++) {
+      const [ax, az, ahE, ahW] = TIGRIS_POINTS[i]
+      const ah = (ahE + ahW) / 2
+      const [bx, bz] = TIGRIS_POINTS[i + 1]
+      if (Math.max(ax, bx) < vx0 - 400 || Math.min(ax, bx) > vx1 + 400) continue
+      if (Math.max(az, bz) < vz0 - 400 || Math.min(az, bz) > vz1 + 400) continue
+      ctx.beginPath()
+      ctx.moveTo(sx(ax), sy(az))
+      ctx.lineTo(sx(bx), sy(bz))
+      ctx.lineWidth = Math.max(1.1, ah * 2 * scale * (pass === 0 ? 1.16 : 1))
+      ctx.stroke()
+    }
+  }
+
+  // 4c. Real OSM building footprints once a metre is worth enough pixels
+  // for a house to read (~zoom 2.3×+): one path per building in view.
+  const bnet = buildingNetwork()
+  if (bnet && scale >= 0.045) {
+    const bids = bnet.buildingsInRect(vx0 - 30, vx1 + 30, vz0 - 30, vz1 + 30)
+    ctx.lineJoin = 'round'
+    let drawn = 0
+    for (const bi of bids) {
+      if (++drawn > 6000) break
+      const b = bnet.buildings[bi]
+      ctx.beginPath()
+      for (let k = 0; k < b.count; k++) {
+        const X = sx(bnet.x(b.start + k)), Y = sy(bnet.z(b.start + k))
+        if (k === 0) ctx.moveTo(X, Y); else ctx.lineTo(X, Y)
+      }
+      ctx.closePath()
+      ctx.fillStyle = BUILDING_FILLS[(b.kind & 15) % BUILDING_FILLS.length]
+      ctx.fill()
+      if (scale >= 0.3) {
+        ctx.strokeStyle = BUILDING_INK
+        ctx.lineWidth = 0.8
+        ctx.stroke()
+      }
+    }
+  }
 
   // 5. Roads: the real OSM network (every class when zoomed in, the arterial
   // skeleton when zoomed out so a 50 000-lane city still draws in one frame).

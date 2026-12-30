@@ -1,5 +1,6 @@
 import { CONFIG } from '../config'
-import { DISTRICTS, LAND_LEVEL, RIVER_HALF, tigrisX } from './districts'
+import { DISTRICTS, LAND_LEVEL } from './districts'
+import { riverInfoAt } from './tigris'
 import { ELEV_REF_M, elevationAt } from './baghdadElevation'
 import { borderDistance, insideBaghdad } from './baghdad'
 import { fbm2, lerp, smoothstep } from './random'
@@ -51,9 +52,12 @@ export class Terrain {
     h += (fbm2(x * 0.004 - 8, z * 0.004 + 4.4, seed + 17, 2) - 0.5) * 0.3
 
     // Tigris channel carved last so it always cuts cleanly through everything.
-    const dz = Math.abs(x - tigrisX(z))
-    if (dz < RIVER_HALF + 75) {
-      const river = smoothstep(RIVER_HALF + 75, RIVER_HALF - 35, dz)
+    // True distance to the real OSM centreline, with that reach's measured
+    // width — the old "horizontal distance to an invented spline" version
+    // put the channel across real streets along the banks.
+    const ri = riverInfoAt(x, z)
+    if (ri.dist < ri.half + 75) {
+      const river = smoothstep(ri.half + 75, ri.half - 35, ri.dist)
       h = lerp(h, -4.8, river)
     }
     return h

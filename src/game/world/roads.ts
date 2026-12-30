@@ -1,5 +1,6 @@
 import { BRIDGES, type BridgeDef } from './bridges'
-import { DISTRICTS, RIVER_HALF, SPAWN, TAHRIR_SQUARE, tigrisX } from './districts'
+import { DISTRICTS, SPAWN, TAHRIR_SQUARE, tigrisX } from './districts'
+import { riverInfoAt } from './tigris'
 import { LANDMARKS } from './landmarks'
 import type { Terrain } from './terrain'
 import type { DistrictDef, DistrictStyle, Road } from './types'
@@ -167,7 +168,7 @@ const MAIN_ROADS: Road[] = [
 ]
 
 /** River bank side: −1 = west of the Tigris, +1 = east. */
-const sideAt = (x: number, z: number): number => (x >= tigrisX(z) ? 1 : -1)
+const sideAt = (x: number, z: number): number => riverInfoAt(x, z).side
 
 /** Riverside boulevard offset (m) from the Tigris centreline. */
 const LANE_OFFSET = 640
@@ -196,9 +197,9 @@ function bankClear(ax: number, az: number, bx: number, bz: number, side: number)
   for (let k = 0; k <= n; k++) {
     const t = k / n
     const x = ax + (bx - ax) * t, z = az + (bz - az) * t
-    const rx = tigrisX(z)
-    if ((x - rx) * side <= 0) return false
-    if (Math.abs(x - rx) < RIVER_HALF + 46) return false
+    const ri = riverInfoAt(x, z)
+    if (ri.side !== side) return false
+    if (ri.dist < ri.half + 46) return false
   }
   return true
 }
@@ -475,7 +476,8 @@ export function districtHasLocalGrid(d: DistrictDef): boolean {
 const pointFreeForStreet = (terrain: Terrain, d: DistrictDef, x: number, z: number): boolean => {
   if (Math.hypot(x - d.x, z - d.z) > d.radius * 0.93) return false
   if (terrain.meshHeightAt(x, z) < 1.5) return false
-  if (Math.abs(x - tigrisX(z)) < RIVER_HALF + 55) return false
+  const ri = riverInfoAt(x, z)
+  if (ri.dist < ri.half + 55) return false
   if (Math.hypot(x - SPAWN.x, z - SPAWN.z) < 48) return false
   if (Math.hypot(x - TAHRIR_SQUARE.x, z - TAHRIR_SQUARE.z) < TAHRIR_SQUARE.clear) return false
   for (const l of LANDMARKS) {

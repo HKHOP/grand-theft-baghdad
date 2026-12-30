@@ -1,4 +1,5 @@
-import { RIVER_HALF, tigrisX } from './districts'
+import { tigrisX } from './districts'
+import { riverHalfAtZ } from './tigris'
 
 /**
  * Real-scale road bridges across the Tigris. Each is a straight east-west
@@ -19,14 +20,15 @@ export interface BridgeDef {
 }
 
 const DECK_ELEVATION = 5.3
-const HALF_SPAN = RIVER_HALF + 95 // deck reaches 215 m from the river centreline
 
 function bridge(id: string, name: string, z: number, width: number): BridgeDef {
   const rx = tigrisX(z)
+  // Span this reach's real channel width plus bank margins (see tigris.ts).
+  const halfSpan = riverHalfAtZ(z) + 95
   return {
     id, name, z,
-    westX: Math.round(rx - HALF_SPAN),
-    eastX: Math.round(rx + HALF_SPAN),
+    westX: Math.round(rx - halfSpan),
+    eastX: Math.round(rx + halfSpan),
     width, elevation: DECK_ELEVATION, pad: 90,
   }
 }

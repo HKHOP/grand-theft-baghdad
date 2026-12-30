@@ -1,6 +1,7 @@
 import { ELEV_REF_M, elevationAt } from './baghdadElevation'
 import { insideBaghdad } from './baghdad'
-import { LAND_LEVEL, RIVER_HALF, tigrisX } from './districts'
+import { LAND_LEVEL } from './districts'
+import { riverInfoAt } from './tigris'
 import { lerp, smoothstep } from './random'
 
 /**
@@ -16,7 +17,7 @@ const SKIRT_DEPTH = 9
 export function mapHeightAt(x: number, z: number): number {
   if (!insideBaghdad(x, z)) return -SKIRT_DEPTH
   let h = elevationAt(x, z) - ELEV_REF_M + LAND_LEVEL
-  const dz = Math.abs(x - tigrisX(z))
-  if (dz < RIVER_HALF + 75) h = lerp(h, -4.8, smoothstep(RIVER_HALF + 75, RIVER_HALF - 35, dz))
+  const ri = riverInfoAt(x, z)
+  if (ri.dist < ri.half + 75) h = lerp(h, -4.8, smoothstep(ri.half + 75, ri.half - 35, ri.dist))
   return h
 }

@@ -12,64 +12,21 @@ import type { DistrictDef, DistrictStyle, SpawnPoint } from './types'
  * land sits at ~4.7 m above the water plane (y = 0) and the river channel
  * is carved to −5 m.
  */
-export const RIVER_HALF = 120 // half-width of the Tigris water channel (m); real Baghdad ≈ 240 m wide
+/**
+ * Nominal half-width of the Tigris channel (m). The real width varies by
+ * reach (~150–520 m total, measured from OSM riverbanks — see tigris.ts);
+ * this median value is only for callers that need a single number.
+ * Prefer `riverInfoAt(x, z).half` wherever the channel shape matters.
+ */
+export const RIVER_HALF = 126
 
-/** Tigris centreline control points: [z, x] in metres (north → south). */
-const TIGRIS_WAYPOINTS: ReadonlyArray<readonly [number, number]> = [
-  [-19500, -9000],
-  [-12000, -7700],
-  [-9000, -6800],
-  [-7000, -6050],
-  [-6000, -5600],
-  [-4800, -5450],
-  [-3800, -4800],
-  [-2800, -4050],
-  [-1800, -3250],
-  [-1000, -2750],
-  [0, -1750],
-  [1500, -1120],
-  [3200, -750],
-  [4600, -560],
-  [5600, -600],
-  [6300, -850],
-  [7500, -1300],
-  [8400, -1380],
-  [9800, -1000],
-  [10800, -650],
-  [13000, 50],
-  [16000, 550],
-  [19500, 900],
-]
-
-/** Catmull-Rom interpolation of the Tigris centreline at world Z. */
-export function tigrisX(z: number): number {
-  const wp = TIGRIS_WAYPOINTS
-  const n = wp.length
-  if (z <= wp[0][0]) {
-    const [z0, x0] = wp[0], [z1, x1] = wp[1]
-    return x0 + ((z - z0) / (z1 - z0)) * (x1 - x0)
-  }
-  if (z >= wp[n - 1][0]) {
-    const [z0, x0] = wp[n - 2], [z1, x1] = wp[n - 1]
-    return x1 + ((z - z1) / (z1 - z0)) * (x1 - x0)
-  }
-  let i = 0
-  while (i < n - 2 && wp[i + 1][0] < z) i++
-  const p0 = wp[Math.max(0, i - 1)]
-  const p1 = wp[i]
-  const p2 = wp[i + 1]
-  const p3 = wp[Math.min(n - 1, i + 2)]
-  const t = (z - p1[0]) / (p2[0] - p1[0])
-  // Uniform Catmull-Rom on the control values (z spacing varies, but the
-  // curve is smooth and close to the real river's gentle bends).
-  const t2 = t * t, t3 = t2 * t
-  return 0.5 * (
-    2 * p1[1] +
-    (-p0[1] + p2[1]) * t +
-    (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 +
-    (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3
-  )
-}
+/**
+ * Tigris centreline x at world z — the REAL OpenStreetMap river (tigris.ts),
+ * not the old hand-drawn spline, whose invented bends routinely put the
+ * channel across the real streets. Re-exported here so existing imports
+ * (`from './districts'`) keep working.
+ */
+export { tigrisX } from './tigris'
 
 /** Spawn: Tahrir Square plaza, south of the Freedom Monument, facing north. */
 export const SPAWN: SpawnPoint = { x: 10, z: 60, yaw: Math.PI }

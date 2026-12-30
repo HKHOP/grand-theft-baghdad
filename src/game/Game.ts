@@ -11,6 +11,7 @@ import { ThirdPersonCamera, cameraRelativeWish } from './camera/ThirdPersonCamer
 import { buildWorld } from './world/World'
 import { buildEnvironment } from './world/env'
 import { loadRoadNetwork } from './world/RoadNetwork'
+import { loadBuildingNetwork } from './world/BuildingNetwork'
 import { loadPlaceIndex } from './world/PlaceIndex'
 import { Character } from './character/Character'
 import { Multiplayer } from './multiplayer/Multiplayer'
@@ -50,7 +51,7 @@ interface PeerState {
  */
 /** Fetch + parse the OSM road network before the world is built. */
 export async function preloadWorld(): Promise<void> {
-  await Promise.all([loadRoadNetwork(), loadPlaceIndex(), preloadCarModel()])
+  await Promise.all([loadRoadNetwork(), loadBuildingNetwork(), loadPlaceIndex(), preloadCarModel()])
 }
 
 export function createGame(

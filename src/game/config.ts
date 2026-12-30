@@ -310,10 +310,12 @@ export const CONFIG = {
     // (Linear fog removed: visibility is the volumetric height fog in
     // world/heightFog.ts, density per quality tier in World.QUALITY_VIEW.)
     sunElevation: 0.9,
-    // MAP OVERHAUL IN PROGRESS. The generated city (road ribbons, city blocks,
-    // landmarks, bridges, trees) is stripped so the world loads instantly and
-    // is just bare terrain you can walk on. Flip to false once the new map
-    // generator lands.
+    // MAP OVERHAUL IN PROGRESS. The PROCEDURAL city (district blocks,
+    // landmarks, trees) is stripped so the world loads instantly. Real OSM
+    // data is not stripped: roads (roads.bin), buildings (buildings.bin)
+    // and the Tigris centreline (tigrisPoints.ts) always load, and where
+    // the OSM building set loaded it supersedes the procedural fabric.
+    // Flip to false once the new map generator lands.
     stripMap: true,
   },
   // Sky + volumetric clouds. Iraq is desert: a hard blue zenith, a dusty pale

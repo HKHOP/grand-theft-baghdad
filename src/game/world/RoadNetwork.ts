@@ -1,5 +1,5 @@
 import roadsUrl from './roads.bin?url'
-import { RIVER_HALF, tigrisX } from './districts'
+import { riverInfoAt } from './tigris'
 
 /**
  * Baghdad's real road network, loaded from OpenStreetMap.
@@ -143,10 +143,12 @@ export class RoadNetwork {
   /** True when this way runs from one dry Tigris bank to the other. */
   private crossesRiver(r: RoadRecord): boolean {
     const s = r.start
-    const d0 = this.px[s] - tigrisX(this.pz[s])
-    const d1 = this.px[s + r.count - 1] - tigrisX(this.pz[s + r.count - 1])
-    const dry = RIVER_HALF + 25
-    if (Math.abs(d0) <= dry || Math.abs(d1) <= dry || (d0 < 0) === (d1 < 0)) return false
+    // Real centreline distance + bank side (tigris.ts): the old invented
+    // spline promoted the wrong ways and missed real crossings, so those
+    // ribbons draped down the carved channel under the water.
+    const a = riverInfoAt(this.px[s], this.pz[s])
+    const b = riverInfoAt(this.px[s + r.count - 1], this.pz[s + r.count - 1])
+    if (a.dist <= a.half + 25 || b.dist <= b.half + 25 || a.side === b.side) return false
     let len = 0
     for (let i = s; i < s + r.count - 1; i++) {
       len += Math.hypot(this.px[i + 1] - this.px[i], this.pz[i + 1] - this.pz[i])

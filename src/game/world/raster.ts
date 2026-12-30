@@ -1,4 +1,5 @@
-import { DISTRICTS, RIVER_HALF, tigrisX } from './districts'
+import { DISTRICTS } from './districts'
+import { riverInfoAt } from './tigris'
 import { LANDMARKS } from './landmarks'
 import { ALL_MAIN_ROADS, districtHasLocalGrid, streetWidth } from './roads'
 import { fbm2, smoothstep } from './random'
@@ -29,10 +30,10 @@ const STYLE_LAND: Record<string, [number, number, number]> = {
 
 /** Lightweight analytic colour for the full-city map (no terrain cache churn). */
 export function mapTerrainColor(x: number, z: number, seed: number): [number, number, number] {
-  const rx = tigrisX(z)
-  const dr = Math.abs(x - rx)
-  if (dr < RIVER_HALF * 0.98) {
-    const t = smoothstep(RIVER_HALF * 0.98, RIVER_HALF * 0.3, dr)
+  const ri = riverInfoAt(x, z)
+  const dr = ri.dist
+  if (dr < ri.half * 0.98) {
+    const t = smoothstep(ri.half * 0.98, ri.half * 0.3, dr)
     return [Math.round(132 + (52 - 132) * t), Math.round(186 + (128 - 186) * t), Math.round(204 + (164 - 204) * t)]
   }
   // Floodplain base: dusty sand / scrub patches.
@@ -41,8 +42,8 @@ export function mapTerrainColor(x: number, z: number, seed: number): [number, nu
   let g = 189 + (patch - 0.5) * 20
   let b = 158 + (patch - 0.5) * 16
   // Riverbank wet sand rim.
-  if (dr < RIVER_HALF + 60) {
-    const t = smoothstep(RIVER_HALF + 60, RIVER_HALF * 0.98, dr)
+  if (dr < ri.half + 60) {
+    const t = smoothstep(ri.half + 60, ri.half * 0.98, dr)
     r += (214 - r) * t; g += (201 - g) * t; b += (167 - b) * t
   }
   // Dominant district pad colour.

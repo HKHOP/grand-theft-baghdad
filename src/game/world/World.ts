@@ -4,6 +4,8 @@ import type { Quality } from '../../shared/session'
 import { BRIDGES } from './bridges'
 import { buildSky, type Sky } from './clouds'
 import { buildChunkFabric, buildTreeMeshes } from './buildings'
+import { buildingNetwork } from './BuildingNetwork'
+import { buildOsmBuildingsForChunk } from './osmBuildings'
 import { DISTRICTS, RIVER_HALF, SPAWN, tigrisX } from './districts'
 import { LANDMARKS } from './landmarks'
 import { buildAllLandmarks, type LandmarkInstance } from './landmarkBuilders'
@@ -184,7 +186,27 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
       chunkCols.push(...roadCollidersForChunk(terrain, net, cx, cz))
     }
 
-    if (!strip) {
+    // Real OSM buildings (42k mapped footprints, streamed per chunk). These
+    // supersede the procedural district fabric wherever the set loaded —
+    // procedural blocks would double up against the real footprints. They
+    // are independent of `stripMap`, which only gates the procedural city.
+    const bnet = buildingNetwork()
+    if (bnet) {
+      const osm = buildOsmBuildingsForChunk(terrain, bnet, cx, cz)
+      if (osm) {
+        chunkCols.push(...osm.colliders)
+        if (!osm.builder.isEmpty) {
+          const bMesh = new THREE.Mesh(osm.builder.build(), buildingMaterial())
+          bMesh.name = 'osm-buildings'
+          bMesh.castShadow = true
+          bMesh.receiveShadow = true
+          bMesh.matrixAutoUpdate = false
+          group.add(bMesh)
+        }
+      }
+    }
+
+    if (!strip && !bnet) {
       // City fabric: buildings, tahrir ring, colliders, trees.
       const fabric = buildChunkFabric(terrain, cx, cz, seed)
       chunkCols.push(...fabric.colliders)
