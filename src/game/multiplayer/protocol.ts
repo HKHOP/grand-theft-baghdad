@@ -31,6 +31,14 @@ export interface CarNet {
   airborne: boolean
   /** Player id in each seat, '' when that seat is free. */
   seats: string[]
+  /** Crash damage 0…1 (drives smoke, fire, power loss on the client). */
+  dmg?: number
+  /** CarHealth stage index: 0 ok, 1 smoking, 2 misfiring, 3 burning, 4 exploded. */
+  stage?: number
+  /** Engine has failed (no drive force). */
+  engFail?: boolean
+  /** Blown up: the wreck is scorched black. */
+  soot?: boolean
 }
 
 export type ClientToHost =
@@ -57,6 +65,10 @@ export type HostToClient =
       } & NetworkPose>
       cars?: CarNet[]
     }
+  /** Host: a car blew up at (x,y,z) — clients play the fireball. */
+  | { t: 'boom'; x: number; y: number; z: number }
+  /** Host: a body panel was dented — clients apply the same dent. */
+  | { t: 'dent'; car: number; x: number; y: number; z: number; nx: number; nz: number; r: number; d: number }
 
 export interface RemoteInput {
   moveX: number; moveZ: number; camYaw: number; camPitch: number; run: boolean; jump: boolean; jumpHeld: boolean

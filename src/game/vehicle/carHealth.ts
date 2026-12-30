@@ -66,6 +66,18 @@ export class CarHealth {
   }
 
   /**
+   * Client: adopt the host's damage state (the host owns every crash, so the
+   * stage, the engine flag and the wreck are not ours to decide).
+   */
+  applyNet(damage: number, stage: CarStage, engineFailed: boolean, exploded: boolean) {
+    this.damage = damage
+    this.stage = stage
+    this.engineFailed = engineFailed
+    this.exploded = exploded || stage === 'exploded'
+    if (this.exploded) this.stage = 'exploded'
+  }
+
+  /**
    * Register a crash at `speedKmh`. `rng` is a 0..1 roll (tests pass a fixed
    * one). Mutates the state and reports what happened.
    */

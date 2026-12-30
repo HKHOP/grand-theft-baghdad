@@ -175,9 +175,33 @@ export function createGame(
   stall('local character build', _tLocal)
 
   // --- Vehicles ---------------------------------------------------------
+  // The blast's local half (sound, kills, camera shake). Runs on the host
+  // when a car detonates and on a client when the host's boom message lands.
+  const explosionFx = (x: number, y: number, z: number) => {
+    const clip = BIG_EXPLOSIONS[(Math.random() * BIG_EXPLOSIONS.length) | 0]
+    sfx.playAt(clip.url, x, y, z, {
+      gain: clip.gain, offset: clip.offset, dur: clip.dur, ref: 12, max: 220, rolloff: 0.9,
+    })
+    const R = CONFIG.car.explosion.radius
+    for (const c of [local, ...[...peers.values()].map((p) => p.char)]) {
+      c.group.getWorldPosition(_blastPos)
+      if (Math.hypot(_blastPos.x - x, _blastPos.z - z) <= R) {
+        c.health.kill()
+        c.goRagdoll((_blastPos.x - x) * 0.8, 9, (_blastPos.z - z) * 0.8)
+      }
+    }
+    const d = Math.hypot(local.position.x - x, local.position.z - z)
+    cam.addShake(CONFIG.car.explosion.shake * Math.max(0, 1 - d / 70))
+    carCam.addShake(CONFIG.car.explosion.shake * Math.max(0, 1 - d / 70))
+  }
+
   // One shared Hellcat GLB, one car per CONFIG.car.spawns entry. Loading is
   // async (and already warm from preloadWorld) so the world paints first.
   const cars = new Cars({
+    // Host: dents are sent to the clients so their panels crumple too.
+    onDent: (ci, dent) => {
+      mp?.broadcast({ t: 'dent', car: ci, x: dent.x, y: dent.y, z: dent.z, nx: dent.nx, nz: dent.nz, r: dent.r, d: dent.d })
+    },
     scene, colliders, ground, surface: world.surfaceKindAt,
     // Crashing hurts whoever is driving: their own health, by impact speed.
     onCrash: (id, impact) => {
@@ -208,23 +232,10 @@ export function createGame(
       sfx.playAt(clip.url, x, y, z, { gain: clip.gain, offset: clip.offset, dur: clip.dur, ref: 6, max: 120 })
     },
     // A car blew up: the blast kills everyone inside the radius outright and
-    // shakes the camera.
+    // shakes the camera — and the clients get the fireball too.
     onExplode: (x, y, z) => {
-      const clip = BIG_EXPLOSIONS[(Math.random() * BIG_EXPLOSIONS.length) | 0]
-      sfx.playAt(clip.url, x, y, z, {
-        gain: clip.gain, offset: clip.offset, dur: clip.dur, ref: 12, max: 220, rolloff: 0.9,
-      })
-      const R = CONFIG.car.explosion.radius
-      for (const c of [local, ...[...peers.values()].map((p) => p.char)]) {
-        c.group.getWorldPosition(_blastPos)
-        if (Math.hypot(_blastPos.x - x, _blastPos.z - z) <= R) {
-          c.health.kill()
-          c.goRagdoll((_blastPos.x - x) * 0.8, 9, (_blastPos.z - z) * 0.8)
-        }
-      }
-      const d = Math.hypot(local.position.x - x, local.position.z - z)
-      cam.addShake(CONFIG.car.explosion.shake * Math.max(0, 1 - d / 70))
-      carCam.addShake(CONFIG.car.explosion.shake * Math.max(0, 1 - d / 70))
+      explosionFx(x, y, z)
+      mp?.broadcast({ t: 'boom', x, y, z })
     },
   })
   void cars.load()
@@ -513,6 +524,15 @@ export function createGame(
         if (p) hud.banner('Player Left', [{ text: p.name, accent: 'amber' }, ' left the city'])
       },
       // Client side
+      // A car blew up on the host: play the same fireball, blast and shake.
+      onBoom: (x, y, z) => {
+        cars.netBoom(x, y, z)
+        explosionFx(x, y, z)
+      },
+      // A panel was dented on the host: crumple ours in the same place.
+      onDent: (car, x, y, z, nx, nz, r, d) => {
+        cars.netDent(car, x, y, z, nx, nz, r, d)
+      },
       onSnapshot: (snap) => {
         const _tSnap = Date.now()
         // Vehicles first: the players' seated state depends on where they are.
@@ -956,7 +976,9 @@ export function createGame(
     if (deathScreen.takeRespawnPulse()) respawn() // respawn while fully black
     // Slow motion: the death screen and the pause menu both slow the world.
     // Pause eases in/out so opening and closing the menu does not snap.
-    const wantPause = paused ? 1 : 0
+    // Solo only: online, the host owns the clock — slowing it would slow the
+    // snapshots every client lives on.
+    const wantPause = paused && autoPauseOnFocusLoss ? 1 : 0
     pauseSlow += (wantPause - pauseSlow) * (1 - Math.exp(-realDt * (wantPause > pauseSlow ? 14 : 8)))
     if (pauseSlow < 0.002) pauseSlow = 0
     const slowDeath = 1 + (CONFIG.death.slowmo - 1) * deathScreen.slowmo

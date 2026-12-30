@@ -35,6 +35,8 @@ export class Car {
   crash: { impact: number; x: number; y: number; z: number; nx: number; nz: number } | null = null
   /** Progressive crash damage: dents → smoke → misfire → fire → boom. */
   readonly health = new CarHealth()
+  /** The dent applied this step, broadcast to clients by the host. */
+  lastDent: { x: number; y: number; z: number; nx: number; nz: number; r: number; d: number } | null = null
   /** Door openings 0 (shut) … 1 (fully open), one per CarModelDef.doors entry. */
   doorsOpen: number[] = []
   /**
@@ -238,6 +240,7 @@ export class Car {
       // pushed along its negative.
       dentCar(this.rig.deform, hit.x, y, hit.z, -hit.nx, 0, -hit.nz, radius, depth)
       this.crash = { impact: hit.impact, x: hit.x, y, z: hit.z, nx: hit.nx, nz: hit.nz }
+      this.lastDent = { x: hit.x, y, z: hit.z, nx: -hit.nx, nz: -hit.nz, r: radius, d: depth }
     }
 
     this.stepDoors(dt)

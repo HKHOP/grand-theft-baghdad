@@ -18,6 +18,9 @@ export interface MultiplayerCallbacks {
   /** Client only: host snapshot to render. */
   onSnapshot?: (players: HostToClient & { t: 'snap' }) => void
   onPeerLeft?: (peerId: string) => void
+  /** Client only: a car blew up / a body panel got dented on the host. */
+  onBoom?: (x: number, y: number, z: number) => void
+  onDent?: (car: number, x: number, y: number, z: number, nx: number, nz: number, r: number, d: number) => void
 }
 
 /**
@@ -116,6 +119,8 @@ export class Multiplayer {
   private onHostData(data: HostToClient) {
     if (data.t === 'snap') this.cb.onSnapshot?.(data)
     else if (data.t === 'welcome') this.cb.onWelcome?.(data.yourId)
+    else if (data.t === 'boom') this.cb.onBoom?.(data.x, data.y, data.z)
+    else if (data.t === 'dent') this.cb.onDent?.(data.car, data.x, data.y, data.z, data.nx, data.nz, data.r, data.d)
   }
 
   /** Client → host input packet. */

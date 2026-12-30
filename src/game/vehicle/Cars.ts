@@ -24,6 +24,8 @@ export interface CarsOptions {
   onExplode?: (x: number, y: number, z: number) => void
   /** A car just caught fire (small pop before the blaze). */
   onFire?: (x: number, y: number, z: number) => void
+  /** Host: a body panel was dented — the session sends it to the clients. */
+  onDent?: (car: number, d: { x: number; y: number; z: number; nx: number; nz: number; r: number; d: number }) => void
   /**
    * A driver was thrown out through the windscreen: who, the launch velocity
    * (m/s) and where the glass broke. The session hands the rig back to the
@@ -92,6 +94,9 @@ const fitN = (a: readonly number[] | undefined, n: number): number[] => {
   return out
 }
 
+/** CarHealth.stage order, so it can ride a snapshot as a number. */
+const CAR_STAGES = ['ok', 'smoking', 'misfiring', 'burning', 'exploded'] as const
+
 /**
  * Owns every vehicle in the world, who is sitting where, and the local
  * player's enter/exit choreography.
@@ -145,6 +150,17 @@ export class Cars {
   /** A burst of glass (windscreen) at a world point. */
   shatterAt(x: number, y: number, z: number, count = 30) {
     this.ensureFx().shatter(x, y, z, count)
+  }
+
+  /** Client: the host blew a car up — play the fireball here too. */
+  netBoom(x: number, y: number, z: number) {
+    this.ensureFx().explode(x, y, z, 1)
+  }
+
+  /** Client: the host dented a panel — apply the same dent locally. */
+  netDent(carIndex: number, x: number, y: number, z: number, nx: number, nz: number, r: number, d: number) {
+    const car = this.list[carIndex]
+    if (car) dentCar(car.rig.deform, x, y, z, nx, 0, nz, r, d)
   }
 
   /**
@@ -397,6 +413,12 @@ export class Cars {
       squash: car.squash,
       airborne: car.airborne,
       seats: (this.occ[id] ?? []).slice(),
+      // Crash state: the client needs it to show the wounds (smoke, fire,
+      // soot, a dead engine) — the host owns every crash.
+      dmg: car.health.damage,
+      stage: CAR_STAGES.indexOf(car.health.stage),
+      engFail: car.health.engineFailed,
+      soot: car.health.exploded,
     }))
   }
 
@@ -414,6 +436,13 @@ export class Cars {
       const skid = fitN(s.skid, 4)
       const squash = s.squash ?? 0
       const airborne = s.airborne === true
+      // Crash state from the host (smoke, fire, dead engine, a scorched
+      // wreck). Applied before the pose so the effects follow the body.
+      if (s.dmg !== undefined || s.stage !== undefined) {
+        const stage = CAR_STAGES[Math.max(0, Math.min(CAR_STAGES.length - 1, s.stage ?? 0))]
+        car.health.applyNet(s.dmg ?? 0, stage, s.engFail === true, s.soot === true)
+        if (s.soot) car.scorch()
+      }
       car.engineOn = s.engine
       car.headlights = THREE.MathUtils.clamp(s.head, 0, 1)
       car.setDrive(s.gear, s.rpm, car.steerAngle) // gear/rpm: HUD/audio
@@ -515,6 +544,19 @@ export class Cars {
       // walkers. The prompt must still work so a client can ask the host
       // for a seat (the host owns the actual seating).
       this.advanceNet(dt)
+      // Smoke and flames follow the host's damage state, so a burning wreck
+      // looks the same on every screen.
+      const rfx = this.ensureFx()
+      while (this.burners.length < this.list.length) this.burners.push(rfx.newBurner())
+      for (let ci = 0; ci < this.list.length; ci++) {
+        const car = this.list[ci]
+        const h = car.health
+        if (h.smokeLevel > 0 || h.fireLevel > 0) {
+          rfx.updateCar(dt, car.x, car.y + CONFIG.car.deform.hitHeight + 0.12, car.z,
+            h.smokeLevel, h.fireLevel, this.burners[ci])
+        }
+      }
+      rfx.update(dt)
       if (char && char.group.parent === this.env.scene) {
         this.candidate = this.nearestSeat(char.position.x, char.position.z)
       } else {
@@ -585,6 +627,16 @@ export class Cars {
       if (env.onCrash) {
         const id = this.occupant(ci, driverSeatIndex(car.rig.def))
         if (id) env.onCrash(id, car.crash.impact)
+      }
+    }
+    // Dents this step: the host sends each one to the clients so their panels
+    // crumple where ours did.
+    if (env.onDent) {
+      for (let ci = 0; ci < this.list.length; ci++) {
+        const car = this.list[ci]
+        if (!car.lastDent) continue
+        env.onDent(ci, car.lastDent)
+        car.lastDent = null
       }
     }
 
@@ -819,6 +871,7 @@ export function resolveCarPair(a: Car, b: Car): number {
         : out.band === 'medium' ? D.mediumScale : 1
       const depth = Math.min(D.maxDepth * scale, (impact - D.minImpact) * D.depthPerImpact * scale)
       dentCar(car.rig.deform, px, y, pz, nx * dir, 0, nz * dir, D.radius, depth)
+      car.lastDent = { x: px, y, z: pz, nx: nx * dir, nz: nz * dir, r: D.radius, d: depth }
     }
     a.crash = { impact, x: px, y: ya, z: pz, nx, nz }
     b.crash = { impact, x: px, y: yb, z: pz, nx: -nx, nz: -nz }

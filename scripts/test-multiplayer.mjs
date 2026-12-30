@@ -25,6 +25,7 @@ await esbuild.build({
     char: 'src/game/character/Character.ts',
     cars: 'src/game/vehicle/Cars.ts',
     car: 'src/game/vehicle/Car.ts',
+    deform: 'src/game/vehicle/deform.ts',
     proto: 'src/game/multiplayer/protocol.ts',
   },
   outdir: outDir,
@@ -51,6 +52,7 @@ const { Character } = require(path.join(outDir, 'char.cjs'))
 const { Cars } = require(path.join(outDir, 'cars.cjs'))
 const { Car } = require(path.join(outDir, 'car.cjs'))
 const { colorForId } = require(path.join(outDir, 'proto.cjs'))
+const { makeDeformable } = require(path.join(outDir, 'deform.cjs'))
 
 const DT = 1 / 60
 const fmt = (n, d = 2) => Number(n).toFixed(d)
@@ -76,12 +78,16 @@ function mockRig(type) {
     tilt.add(pivot)
     return { pivot, spin, front: i < 2, rest: 0.3 }
   })
-  return {
+  // A body panel so the crash deformation has something to dent.
+  tilt.add(new THREE.Mesh(new THREE.BoxGeometry(1.8, 1, 4.4, 4, 2, 6)))
+  const rig = {
     root, tilt, doors, steer: new THREE.Group(), seats, wheels,
     gripL: new THREE.Vector3(), gripR: new THREE.Vector3(), starter: new THREE.Vector3(),
     lights: { brake: [], head: [] },
     def, dispose() {},
   }
+  rig.deform = makeDeformable(rig)
+  return rig
 }
 
 function makeWorld() {
@@ -503,6 +509,49 @@ console.log('\n7. F2 flight works + streams its pose in multiplayer')
   for (let i = 0; i < 60; i++) puppet.updateRemote(DT)
   check('remote flight animation blends back out',
     puppet['flyBlend'] < 0.05, `flyBlend ${fmt(puppet['flyBlend'], 3)}`)
+}
+
+// =========================================================================
+console.log('\n8. car crash damage is streamed to the client')
+{
+  const host = makeWorld()
+  const client = makeWorld()
+  client.cars.remote = true
+
+  // Host dents its car hard and takes heavy damage (rolled so nothing blows).
+  host.car.health.damage = 0.45
+  host.car.health.crash(80, () => 0.99)
+  host.car.lastDent = { x: 0, y: 0.5, z: 1.6, nx: 0, nz: -1, r: 1.2, d: 0.3 }
+  const snap = host.cars.netState()[0]
+  check('the snapshot carries the car damage state',
+    snap.dmg !== undefined && snap.stage !== undefined && snap.engFail !== undefined && snap.soot !== undefined,
+    `dmg ${fmt(snap.dmg, 2)}, stage ${snap.stage}, soot ${snap.soot}`)
+  client.cars.applyNet([snap])
+  check('the client adopts the host damage',
+    Math.abs(client.car.health.damage - host.car.health.damage) < 1e-6 && client.car.health.stage === host.car.health.stage,
+    `stage ${client.car.health.stage} vs ${host.car.health.stage}`)
+  check('a damaged client car emits smoke/fire like the host',
+    client.car.health.smokeLevel === host.car.health.smokeLevel,
+    `${client.car.health.smokeLevel} vs ${host.car.health.smokeLevel}`)
+
+  // Dent: the host's dent event is applied to the client's own panel.
+  const before = new Float32Array(client.car.rig.deform[0].pos)
+  client.cars.netDent(0, 0, 0.5, 1.6, 0, -1, 1.2, 0.3)
+  let moved = 0
+  for (let i = 0; i < client.car.rig.deform[0].pos.length; i += 3) {
+    moved = Math.max(moved, Math.hypot(
+      client.car.rig.deform[0].pos[i] - before[i],
+      client.car.rig.deform[0].pos[i + 1] - before[i + 1],
+      client.car.rig.deform[0].pos[i + 2] - before[i + 2]))
+  }
+  check('a dent message deforms the client body in the same place', moved > 0.05, `${fmt(moved, 3)} m`)
+
+  // Exploded: the wreck is scorched on the client too.
+  const boomSnap = { ...host.cars.netState()[0], stage: 4, soot: true, dmg: 1 }
+  client.cars.applyNet([boomSnap])
+  check('an exploded car is scorched on the client', client.car.health.exploded)
+  client.cars.netBoom(0, 0.5, 0) // must not throw
+  check('a boom message runs on the client without error', true)
 }
 
 console.log(failures === 0 ? '\nALL MULTIPLAYER CHECKS PASSED' : `\n${failures} MULTIPLAYER CHECK(S) FAILED`)
