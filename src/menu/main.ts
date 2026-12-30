@@ -113,20 +113,31 @@ document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('cli
 const anyDrawerOpen = () => !$('panel-controls').hidden || !$('panel-settings').hidden
 
 // --- Menu selection ------------------------------------------------------
-const items = [...document.querySelectorAll<HTMLButtonElement>('.menu-item')]
+// Hidden entries (e.g. Install Game, until the browser offers an install)
+// stay out of the keyboard/gamepad ring.
+const allItems = [...document.querySelectorAll<HTMLButtonElement>('.menu-item')]
+const visibleItems = () => allItems.filter((el) => !el.hidden)
 let selected = 0
 
 function select(i: number, focus = false) {
+  const items = visibleItems()
+  if (!items.length) return
   selected = (i + items.length) % items.length
-  items.forEach((el, j) => el.classList.toggle('selected', j === selected))
+  for (const el of allItems) el.classList.toggle('selected', el === items[selected])
   descEl.innerHTML = `▶&nbsp; ${items[selected].dataset.desc ?? ''}`
   if (focus) items[selected].focus({ preventScroll: true })
 }
 
-for (const [i, el] of items.entries()) {
-  el.addEventListener('mouseenter', () => select(i))
-  el.addEventListener('focus', () => select(i))
+for (const el of allItems) {
+  el.addEventListener('mouseenter', () => select(visibleItems().indexOf(el)))
+  el.addEventListener('focus', () => select(visibleItems().indexOf(el)))
   el.addEventListener('click', () => activate(el.id))
+}
+
+/** Re-run selection after an entry is shown/hidden (keeps the ring valid). */
+function refreshItems() {
+  const items = visibleItems()
+  if (!items.some((el) => el.classList.contains('selected'))) select(Math.min(selected, items.length - 1))
 }
 
 function activate(id: string) {
@@ -138,6 +149,58 @@ function activate(id: string) {
     if (!joinRow.hidden) codeInput.focus()
   } else if (id === 'btn-controls') openDrawer('panel-controls')
   else if (id === 'btn-settings') openDrawer('panel-settings')
+  else if (id === 'btn-install') void promptInstall()
+}
+
+// --- PWA: install the game (and play offline afterwards) ----------------
+type InstallPrompt = Event & {
+  prompt: () => Promise<void>
+  userChoice?: Promise<{ outcome: 'accepted' | 'dismissed' }>
+}
+const installBtn = $<HTMLButtonElement>('btn-install')
+let installEvent: InstallPrompt | null = null
+const isStandalone = () =>
+  matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches ||
+  (navigator as Navigator & { standalone?: boolean }).standalone === true
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent)
+
+// Chrome/Edge/Android offer an install prompt; Safari does not, so there we
+// show the same entry and explain the Share → Add to Home Screen route.
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault() // keep it for our own button
+  installEvent = e as InstallPrompt
+  if (!isStandalone()) { installBtn.hidden = false; refreshItems() }
+})
+window.addEventListener('appinstalled', () => {
+  installEvent = null
+  installBtn.hidden = true
+  setStatus('Installed — Grand Theft Baghdad now opens from your home screen.')
+  refreshItems()
+})
+if (isIOS && !isStandalone()) installBtn.hidden = false
+
+async function promptInstall() {
+  if (installEvent) {
+    await installEvent.prompt()
+    const choice = await installEvent.userChoice?.catch(() => ({ outcome: 'dismissed' as const }))
+    if (choice?.outcome === 'accepted') {
+      installEvent = null
+      installBtn.hidden = true
+      refreshItems()
+    }
+    return
+  }
+  setStatus(isIOS
+    ? 'Tap Share → “Add to Home Screen” to install the game.'
+    : 'Use your browser menu → “Install app” to put the game on this device.')
+}
+
+// Offline shell: only in a built app (never in the dev server).
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    const url = new URL('./sw.js', location.href).href
+    navigator.serviceWorker.register(url).catch(() => { /* private mode / blocked */ })
+  })
 }
 
 // Keyboard navigation (ignored while typing in a field).
@@ -150,8 +213,9 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'ArrowDown' || e.code === 'KeyS') { e.preventDefault(); select(selected + 1) }
   else if (e.code === 'ArrowUp' || e.code === 'KeyW') { e.preventDefault(); select(selected - 1) }
   else if (e.code === 'Enter' || e.code === 'Space') {
-    if (document.activeElement === items[selected] || tag === 'body' || tag === 'button') {
-      e.preventDefault(); activate(items[selected].id)
+    const cur = visibleItems()[selected]
+    if (cur && (document.activeElement === cur || tag === 'body' || tag === 'button')) {
+      e.preventDefault(); activate(cur.id)
     }
   }
 })
@@ -171,7 +235,7 @@ function pollGamepad() {
     const a = !!gp?.buttons[0]?.pressed
     if (down) { select(selected + 1); gpLast = now }
     else if (up) { select(selected - 1); gpLast = now }
-    else if (a && !gpPrev) { activate(items[selected].id); gpLast = now }
+    else if (a && !gpPrev) { activate(visibleItems()[selected].id); gpLast = now }
     gpPrev = a
   }
 }

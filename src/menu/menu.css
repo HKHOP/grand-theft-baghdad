@@ -86,6 +86,7 @@ input, select, textarea {
   content: "▶"; position: absolute; left: -4px; top: 50%; transform: translateY(-54%);
   font-size: 13px; color: #ffb84d; opacity: 0; transition: opacity .12s ease;
 }
+.menu-item[hidden] { display: none; }
 .menu-item:hover { color: #fff; }
 .menu-item.selected {
   color: #241304; background: linear-gradient(90deg, #f7e7bd, #ecd296);
