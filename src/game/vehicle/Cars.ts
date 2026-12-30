@@ -35,6 +35,14 @@ export interface SeatRef {
 
 const C = CONFIG.car
 
+/** Shortest signed angle from a to b (rad). */
+function angleDelta(a: number, b: number) {
+  let d = (b - a) % (Math.PI * 2)
+  if (d > Math.PI) d -= Math.PI * 2
+  if (d < -Math.PI) d += Math.PI * 2
+  return d
+}
+
 /** What pressing Interact actually did (the HUD narrates it). */
 export type InteractResult = 'none' | 'enter' | 'exit' | 'shove-ok' | 'shove-fail'
 
@@ -80,6 +88,14 @@ export class Cars {
   private remoteDrive = new Map<string, { throttle: number; steer: number; handbrake: boolean }>()
   /** Pending door animations (remote enter / exit). */
   private doorAnims: DoorAnim[] = []
+  /** Client: per-car interpolation window between host snapshots. */
+  private netInterp: Array<{
+    fromX: number; fromY: number; fromZ: number; fromYaw: number
+    fromRoll: number; fromPitch: number; fromSpeed: number
+    toX: number; toY: number; toZ: number; toYaw: number
+    toRoll: number; toPitch: number; toSpeed: number
+    t: number; dur: number
+  } | null> = []
 
   constructor(private env: CarsOptions) {}
 
@@ -271,21 +287,80 @@ export class Cars {
     }))
   }
 
-  /** Client: adopt the host's car states verbatim. */
+  /** Client: adopt the host's car states; pose is interpolated in step(). */
   applyNet(states: readonly CarNet[]) {
+    while (this.netInterp.length < this.list.length) this.netInterp.push(null)
+    const dur = 1 / Math.max(1, CONFIG.network.snapshotRate)
     for (const s of states) {
       const car = this.list[s.id]
       if (!car) continue
-      car.setNetState(s.x, s.y, s.z, s.yaw, s.speed)
       for (let i = 0; i < s.doors.length; i++) car.setDoor(i, s.doors[i])
       car.engineOn = s.engine
       car.setLampLevels(s.brake, s.head)
-      car.setRoll(s.roll, s.pitch)
       car.setDrive(s.gear, s.rpm, s.steer)
-      car.syncRig()
       // Seat occupancy (ids) so clients know who rides where.
       if (!this.occ[s.id]) this.occ[s.id] = new Array(car.rig.def.seats.length).fill('')
       for (let i = 0; i < this.occ[s.id].length; i++) this.occ[s.id][i] = s.seats[i] ?? ''
+      const cur = this.netInterp[s.id]
+      if (!cur) {
+        car.setNetState(s.x, s.y, s.z, s.yaw, s.speed)
+        car.setRoll(s.roll, s.pitch)
+        car.syncRig()
+        this.netInterp[s.id] = {
+          fromX: s.x, fromY: s.y, fromZ: s.z, fromYaw: s.yaw,
+          fromRoll: s.roll, fromPitch: s.pitch, fromSpeed: s.speed,
+          toX: s.x, toY: s.y, toZ: s.z, toYaw: s.yaw,
+          toRoll: s.roll, toPitch: s.pitch, toSpeed: s.speed,
+          t: dur, dur,
+        }
+        continue
+      }
+      if (Math.hypot(s.x - car.x, s.z - car.z) > 12) {
+        // Respawn / host teleport: snap rather than slide across the map.
+        car.setNetState(s.x, s.y, s.z, s.yaw, s.speed)
+        car.setRoll(s.roll, s.pitch)
+        car.syncRig()
+        this.netInterp[s.id] = {
+          fromX: s.x, fromY: s.y, fromZ: s.z, fromYaw: s.yaw,
+          fromRoll: s.roll, fromPitch: s.pitch, fromSpeed: s.speed,
+          toX: s.x, toY: s.y, toZ: s.z, toYaw: s.yaw,
+          toRoll: s.roll, toPitch: s.pitch, toSpeed: s.speed,
+          t: dur, dur,
+        }
+        continue
+      }
+      // Blend from the currently displayed pose to the new snapshot pose.
+      this.netInterp[s.id] = {
+        fromX: car.x, fromY: car.y, fromZ: car.z, fromYaw: car.yaw,
+        fromRoll: car.rollAngle, fromPitch: car.pitchAngle, fromSpeed: car.speed,
+        toX: s.x, toY: s.y, toZ: s.z, toYaw: s.yaw,
+        toRoll: s.roll, toPitch: s.pitch, toSpeed: s.speed,
+        t: 0, dur,
+      }
+    }
+  }
+
+  /** Client: ease the displayed car poses through the current snapshot window. */
+  private advanceNet(dt: number) {
+    for (let i = 0; i < this.list.length; i++) {
+      const e = this.netInterp[i]
+      if (!e || e.t >= e.dur) continue
+      const car = this.list[i]
+      e.t = Math.min(e.dur, e.t + dt)
+      const u = e.dur > 0 ? e.t / e.dur : 1
+      const yaw = e.fromYaw + angleDelta(e.fromYaw, e.toYaw) * u
+      car.setNetState(
+        e.fromX + (e.toX - e.fromX) * u,
+        e.fromY + (e.toY - e.fromY) * u,
+        e.fromZ + (e.toZ - e.fromZ) * u,
+        yaw,
+        e.fromSpeed + (e.toSpeed - e.fromSpeed) * u,
+      )
+      car.setRoll(
+        e.fromRoll + (e.toRoll - e.fromRoll) * u,
+        e.fromPitch + (e.toPitch - e.fromPitch) * u,
+      )
+      car.syncRig()
     }
   }
 
@@ -296,8 +371,15 @@ export class Cars {
   step(dt: number, char: Character, keys: DriveKeys, localId = 'host') {
     this.ensureOcc()
     if (this.remote) {
-      // Client: the host already moved them; just keep them solid to walkers.
-      this.candidate = null
+      // Client: replay the host's cars smoothly and keep them solid to
+      // walkers. The prompt must still work so a client can ask the host
+      // for a seat (the host owns the actual seating).
+      this.advanceNet(dt)
+      if (char && char.group.parent === this.env.scene) {
+        this.candidate = this.nearestSeat(char.position.x, char.position.z)
+      } else {
+        this.candidate = null
+      }
       this.attachFootBoxes()
       return
     }

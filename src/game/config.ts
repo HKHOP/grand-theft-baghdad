@@ -419,7 +419,7 @@ export const CONFIG = {
   network: {
     snapshotRate: 20, // Hz (host -> everyone)
     inputRate: 30, // Hz (client -> host)
-    interpolation: 10, // remote-avatar smoothing factor
+    interpolation: 16, // remote-avatar smoothing factor (with velocity dead-reckoning)
   },
   // --- Vehicles ---------------------------------------------------------
   // Dodge Charger SRT Hellcat — src/game/assets/car/charger.glb.

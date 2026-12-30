@@ -29,7 +29,9 @@ export type ClientToHost =
       /** Driving controls while seated in a vehicle (host applies them). */
       drive?: { throttle: number; steer: number; handbrake: boolean }
       /** Edge-triggered interact request (get in / get out). */
-      interact?: boolean }
+      interact?: boolean
+      /** Edge-triggered ragdoll toggle (R key while on foot). */
+      ragdoll?: boolean }
 
 export type HostToClient =
   | { t: 'welcome'; yourId: string }
@@ -47,6 +49,7 @@ export interface RemoteInput {
   moveX: number; moveZ: number; camYaw: number; camPitch: number; run: boolean; jump: boolean; jumpHeld: boolean
   drive?: { throttle: number; steer: number; handbrake: boolean }
   interact?: boolean
+  ragdoll?: boolean
 }
 
 const SHIRT_COLORS = [0x2e7d6b, 0xb5522f, 0x35548f, 0x8f355f, 0x7a8a2a, 0xd98a2b, 0x5f8f9e, 0xa03a2a]

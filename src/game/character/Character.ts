@@ -13,10 +13,14 @@ import type { BoxCollider } from '../world/types'
 
 export interface NetworkPose {
   x: number; y: number; z: number; yaw: number; speed: number; grounded: boolean; run: boolean
+  /** World velocity (m/s): lets clients extrapolate between snapshots. */
+  vx?: number; vz?: number
   /** Camera look direction so remote avatars' heads track their own view. */
   camYaw?: number; camPitch?: number
   /** True while a vehicle owns this body: the receiver seats it in the car. */
   seated?: boolean
+  /** Full rig pose while ragdolled / getting up (root pos+quat + bone quats). */
+  rag?: number[]
 }
 const _posePos = new THREE.Vector3()
 const _cLocal: Vec2 = { x: 0, z: 0 }
@@ -190,6 +194,9 @@ export class Character {
   private seatRigs = new Map<string, SeatRig>()
   private descentRate = 0 // constant speed for the current step-down (m/s)
   private netGrounded = true
+  /** Remote side: the body is currently mirroring a host-streamed ragdoll. */
+  netRagdoll = false
+  private netAge = 0
 
   private parts: BodyPart[]
   private segments: BodySegment[]
@@ -297,6 +304,7 @@ export class Character {
     this.ragPose.clear()
     this.getUpT = -1
     this.getUpAnimQ.clear()
+    this.netRagdoll = false
     this.airPeakY = this.group.position.y
     this.ragCooldown = 0
   }
@@ -311,7 +319,7 @@ export class Character {
    * until the next press), second press stands it back up.
    */
   toggleRagdoll() {
-    if (this.scripted) return
+    if (this.scripted || this.netRagdoll) return
     if (this.rag) { this.endRagdoll(); return }
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw)
     this.goRagdoll(this.velocity.x + fx * 1.8, this.velocity.z + fz * 1.8, 1.3, true)
@@ -504,6 +512,8 @@ export class Character {
    *  `jump` is the edge-triggered jump press; `jumpHeld` enables ledge-grabbing. */
   step(dt: number, wishDir: THREE.Vector3, run: boolean, jump: boolean, jumpHeld = false, descend = false) {
     this.running = run
+    // Client mirroring a host-streamed ragdoll: the host owns the body.
+    if (this.netRagdoll) return
     // Ragdoll owns the body: simulate the skeleton, no walk controller.
     if (this.rag) {
       this.stepRagdoll(dt)
@@ -1193,21 +1203,34 @@ export class Character {
   /** Remote puppet: ease toward the host's latest pose, keep reacting. */
   setNetworkPose(pose: NetworkPose) {
     this.netTarget = { ...pose }
+    this.netAge = 0
   }
   private netTarget: NetworkPose | null = null
 
   updateRemote(dt: number) {
     const t = this.netTarget
     if (!t) return
+    if (t.rag) {
+      // Host streamed a ragdoll / get-up skeleton: mirror it verbatim.
+      this.applyNetRig(t.rag)
+      return
+    }
+    if (this.netRagdoll) this.clearNetRagdoll()
+    this.netAge += dt
+    // Dead-reckon along the host's reported velocity so the puppet stays on
+    // the host copy between 20 Hz snapshots (capped so a stop can't overshoot).
+    const lead = Math.min(this.netAge, 0.12)
+    const tx = t.x + (t.vx ?? 0) * lead
+    const tz = t.z + (t.vz ?? 0) * lead
     const pos = this.group.position
-    if (Math.hypot(t.x - pos.x, t.z - pos.z) > 25 || Math.abs(t.y - pos.y) > 12) {
-      pos.set(t.x, t.y, t.z) // late join / respawn: snap instead of sliding
+    if (Math.hypot(tx - pos.x, tz - pos.z) > 4 || Math.abs(t.y - pos.y) > 4) {
+      pos.set(tx, t.y, tz) // late join / respawn: snap instead of sliding
     }
     const prevY = pos.y
     const k = damp(dt, CONFIG.network.interpolation)
-    pos.x += (t.x - pos.x) * k
+    pos.x += (tx - pos.x) * k
     pos.y += (t.y - pos.y) * k
-    pos.z += (t.z - pos.z) * k
+    pos.z += (tz - pos.z) * k
     this.yaw = angleLerp(this.yaw, t.yaw, k)
     this.group.rotation.y = this.yaw
     if (t.camYaw !== undefined) this.setCameraLook(t.camYaw, t.camPitch ?? 0)
@@ -1222,6 +1245,82 @@ export class Character {
     this.animate(dt, t.grounded)
   }
 
+  /**
+   * Full rig snapshot while ragdolled / getting up: root world pos + quat,
+   * then local quaternions for rigBones(). Sent by the host so every client
+   * renders the same fall and get-up (rounding keeps the packet small).
+   */
+  netRig(): number[] | null {
+    if (!this.rag && this.getUpT < 0) return null
+    const wp = this.group.getWorldPosition(_posePos)
+    const gq = this.group.quaternion
+    const r4 = (v: number) => Math.round(v * 1e4) / 1e4
+    const out = [r4(wp.x), r4(wp.y), r4(wp.z), r4(gq.x), r4(gq.y), r4(gq.z), r4(gq.w)]
+    for (const o of this.rigBones()) {
+      const q = o.quaternion
+      out.push(r4(q.x), r4(q.y), r4(q.z), r4(q.w))
+    }
+    return out
+  }
+
+  /** Mirror a host-streamed ragdoll / get-up rig pose (clients). */
+  applyNetRig(data: readonly number[]) {
+    const nBones = this.rigBones().length
+    if (data.length < 7 + nBones * 4) return
+    if (this.rag) { this.rag.stop(); this.rag = null }
+    this.ragManual = false
+    this.getUpT = -1
+    this.ragPose.clear()
+    this.getUpAnimQ.clear()
+    this.netRagdoll = true
+    this.group.position.set(data[0], data[1], data[2])
+    this.group.quaternion.set(data[3], data[4], data[5], data[6])
+    const bones = this.rigBones()
+    for (let i = 0; i < bones.length; i++) {
+      const o = 7 + i * 4
+      bones[i].quaternion.set(data[o], data[o + 1], data[o + 2], data[o + 3])
+    }
+    this.group.updateMatrixWorld(true)
+    this.velocity.set(0, 0, 0)
+    this.speed = 0
+    this.grounded = false
+  }
+
+  /** Drop the network ragdoll override (host says we are back on our feet). */
+  clearNetRagdoll() {
+    if (!this.netRagdoll) return
+    this.netRagdoll = false
+    this.group.rotation.set(0, this.yaw, 0)
+    this.velocity.set(0, 0, 0)
+  }
+
+  /**
+   * Client-side reconciliation: pull the locally predicted body back toward
+   * the host's authoritative pose. Snaps on a real divergence (car hit,
+   * respawn, getting out of a car); ignores normal latency drift.
+   */
+  reconcileNetworkPose(pose: NetworkPose, dt: number, snap = false) {
+    const pos = this.group.position
+    const dx = pose.x - pos.x, dy = pose.y - pos.y, dz = pose.z - pos.z
+    const err = Math.hypot(dx, dz)
+    if (snap || err > 2.5 || Math.abs(dy) > 2) {
+      pos.set(pose.x, pose.y, pose.z)
+      this.velocity.set(0, 0, 0)
+      this.yaw = pose.yaw
+      this.group.rotation.set(0, this.yaw, 0)
+      this.netGrounded = pose.grounded
+      return
+    }
+    if (err > 0.6) {
+      const k = damp(dt, 6)
+      pos.x += dx * k
+      pos.z += dz * k
+      this.yaw = angleLerp(this.yaw, pose.yaw, k)
+      this.group.rotation.y = this.yaw
+    }
+    if (Math.abs(dy) > 0.45) pos.y += dy * damp(dt, 6)
+  }
+
   pose(): NetworkPose {
     // World position, not the group's local one: while seated the group is
     // parented to the car's seat anchor and its local position is the seat.
@@ -1229,9 +1328,12 @@ export class Character {
     const p: NetworkPose = {
       x: wp.x, y: wp.y, z: wp.z,
       yaw: this.yaw, speed: this.speed, grounded: this.grounded, run: this.running,
+      vx: this.velocity.x, vz: this.velocity.z,
     }
     if (this.camLook) { p.camYaw = this.camLookYaw; p.camPitch = this.camLookPitch }
     if (this.scripted && this.seatParams.blend > 0.5) p.seated = true
+    const rag = this.netRig()
+    if (rag) p.rag = rag
     return p
   }
 

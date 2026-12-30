@@ -13,7 +13,7 @@ import { buildEnvironment } from './world/env'
 import { loadRoadNetwork } from './world/RoadNetwork'
 import { loadBuildingNetwork } from './world/BuildingNetwork'
 import { loadPlaceIndex } from './world/PlaceIndex'
-import { Character } from './character/Character'
+import { Character, type NetworkPose } from './character/Character'
 import { Multiplayer } from './multiplayer/Multiplayer'
 import { colorForId, makeRoomCode, type RemoteInput } from './multiplayer/protocol'
 import { Hud, type HudPeerBlip } from './hud/Hud'
@@ -41,6 +41,8 @@ interface PeerState {
   /** Host side: which car + seat this peer is sitting in (absent = on foot). */
   car?: number
   seat?: number
+  /** Client side: latest host snapshot pose (for clean seat → scene hand-off). */
+  netPose?: NetworkPose
 }
 
 /**
@@ -178,16 +180,12 @@ export function createGame(
   carAudio.attach(cars)
 
   const peers = new Map<string, PeerState>() // host: simulated here · client: remote puppets
-  let spawnIndex = 0
-  const nextSpawn = () => {
-    spawnIndex++
-    const a = spawnIndex * 2.4
-    return { x: map.spawn.x + Math.sin(a) * 2.2, z: map.spawn.z + Math.cos(a) * 2.2 }
-  }
   const addPeerChar = (id: string, name: string) => {
     const char = new Character(name || 'Player', colorForId(id), colliders, ground, water)
-    const s = nextSpawn()
-    char.spawn(s.x, s.z, map.spawn.yaw)
+    // Every player starts at the same spawn (clients spawn their local body
+    // there too); an offset here made the host simulate the client metres
+    // away from where the client saw itself — permanent desync.
+    char.spawn(map.spawn.x, map.spawn.z, map.spawn.yaw)
     scene.add(char.group)
     // Other players' steps are spatial too: you hear where they are.
     char.onFootstep = (speed) =>
@@ -277,12 +275,15 @@ export function createGame(
   }
 
   const getPauseFrame = (): PauseFrame => {
-    const peerList = [...peers.entries()].map(([id, p]) => ({
-      name: p.name,
-      x: p.char.position.x,
-      z: p.char.position.z,
-      color: colorForId(id),
-    }))
+    const peerList = [...peers.entries()].map(([id, p]) => {
+      p.char.group.getWorldPosition(_peerPos)
+      return {
+        name: p.name,
+        x: _peerPos.x,
+        z: _peerPos.z,
+        color: colorForId(id),
+      }
+    })
     updateFocus()
     return {
       x: focus.x,
@@ -350,10 +351,17 @@ export function createGame(
   let netSeq = 0
   let netJumpQueued = false
   let netInteractQueued = false
+  let netRagdollQueued = false
   let firstSnapshot = true
   /** Client: the host says we are riding in this car / seat. */
   let selfCar: number | null = null
   let selfSeat = 0
+  /** Client: host's authoritative pose + ragdoll rig for our own body. */
+  let selfNetPose: NetworkPose | null = null
+  let selfRag: number[] | null = null
+  let selfSnap = true
+  let selfWasCar = false
+  let selfWasRag = false
 
   if (options.mode !== 'solo') {
     // Clients never own the cars: the host simulates and streams them.
@@ -390,6 +398,8 @@ export function createGame(
           const s = cars.seatOf(peerId)
           p.car = s?.car; p.seat = s?.seat
         }
+        // Edge-triggered ragdoll toggle (R) from a client on foot.
+        if (inp.ragdoll && !cars.seatOf(peerId)) p.char.toggleRagdoll()
       },
       onPeerLeft: (peerId) => {
         const p = peers.get(peerId)
@@ -403,9 +413,18 @@ export function createGame(
         const seen = new Set<string>()
         for (const pl of snap.players) {
           if (pl.id === myNetId) {
-            // Host says we are in a car: ride it (the host owns the seating).
-            selfCar = pl.car ?? null
+            // Host says where our body really is: ride a car, mirror a
+            // ragdoll/get-up, or reconcile our predicted on-foot pose.
+            const nextCar = pl.car ?? null
+            const nextRag = pl.rag ?? null
+            if (selfWasCar && nextCar === null) selfSnap = true
+            if (selfWasRag && nextRag === null) selfSnap = true
+            selfWasCar = nextCar !== null
+            selfWasRag = nextRag !== null
+            selfCar = nextCar
             selfSeat = pl.seat ?? 0
+            selfNetPose = { ...pl }
+            selfRag = nextRag
             continue
           }
           seen.add(pl.id)
@@ -420,6 +439,7 @@ export function createGame(
           peer.seated = pl.seated === true || pl.car !== undefined
           peer.car = pl.car
           peer.seat = pl.seat
+          peer.netPose = pl
           peer.char.setNetworkPose(pl)
         }
         for (const id of [...peers.keys()]) {
@@ -452,6 +472,7 @@ export function createGame(
   const wish = new THREE.Vector3()
   const audDir = new THREE.Vector3()
   const blipBuf: HudPeerBlip[] = []
+  const _peerPos = new THREE.Vector3()
 
   const onResize = () => {
     const w = container.clientWidth, h = container.clientHeight
@@ -505,8 +526,8 @@ export function createGame(
     // Horn: held button → looping horn at the car we are driving.
     carAudio.horn(cars.isDriving ? cars.driving : null, input.state.hornHeld)
     // Camera drag drives the shoulder camera on foot and the chase camera in
-    // a car — same gesture, whichever view is live.
-    const inVehicleView = cars.inVehicle
+    // a car — same gesture, whichever view is live (clients included).
+    const inVehicleView = cars.inVehicle || (isClient && selfCar !== null)
     input.poll(dt, (dx, dy) => (inVehicleView ? carCam.applyDrag(dx, dy) : cam.applyDrag(dx, dy)))
     if (input.consumePause()) { openPause(); return }
     if (input.cameraZoom) {
@@ -523,8 +544,19 @@ export function createGame(
     }
 
     // R: toggle the ragdoll (test key) — first press throws the body down,
-    // the next one stands it back up.
-    if (input.consumeRagdoll() && !cars.seated) local.toggleRagdoll()
+    // the next one stands it back up. Clients ask the host, which owns the
+    // ragdoll and streams the skeleton to everyone.
+    if (input.consumeRagdoll()) {
+      const seated = cars.seated || (isClient && selfCar !== null)
+      if (!seated) {
+        if (isClient) {
+          netRagdollQueued = true
+          if (!selfRag && !local.netRagdoll && !local.ragdolling) local.toggleRagdoll()
+        } else {
+          local.toggleRagdoll()
+        }
+      }
+    }
 
     // Interact (F / pad Y / touch ENTER): get in the nearest car, or get out.
     if (input.consumeInteract()) {
@@ -573,20 +605,34 @@ export function createGame(
       cars.step(dt, local, driveKeys)
     } else {
       if (local.group.parent !== scene && isClient) {
-        // We just got out (host said so): drop back onto the ground where we
-        // were sitting (the rig root is at the seat's world position).
+        // We just got out (host said so): hand the rig back to the scene,
+        // using the host's authoritative pose when we have it.
         const wp = new THREE.Vector3()
         local.group.getWorldPosition(wp)
         scene.add(local.group)
         local.clearSeatPose()
-        local.group.position.set(wp.x, ground(wp.x, wp.z, wp.y), wp.z)
+        if (selfNetPose) {
+          local.group.position.set(selfNetPose.x, selfNetPose.y, selfNetPose.z)
+          local.yaw = selfNetPose.yaw
+        } else {
+          local.group.position.set(wp.x, ground(wp.x, wp.z, wp.y), wp.z)
+        }
         local.group.rotation.set(0, local.yaw, 0)
         local.velocity.set(0, 0, 0)
       }
-      // Head tracks where the camera looks (clamped + smoothed in Character).
-      local.setCameraLook(cam.yaw, cam.pitch)
-      cam.moveToWorld(input.state.moveX, input.state.moveZ, wish)
-      local.step(dt, wish, input.state.run, jump, input.state.jumpHeld, input.state.descend)
+      if (isClient && selfRag) {
+        // Host says we are ragdolled / getting up: mirror the streamed rig.
+        local.applyNetRig(selfRag)
+      } else {
+        if (isClient && local.netRagdoll) local.clearNetRagdoll()
+        // Head tracks where the camera looks (clamped + smoothed in Character).
+        local.setCameraLook(cam.yaw, cam.pitch)
+        cam.moveToWorld(input.state.moveX, input.state.moveZ, wish)
+        local.step(dt, wish, input.state.run, jump, input.state.jumpHeld, input.state.descend)
+        // Keep the locally predicted body on the host's authoritative copy.
+        if (isClient && selfNetPose) local.reconcileNetworkPose(selfNetPose, dt, selfSnap)
+      }
+      selfSnap = false
       cars.step(dt, local, driveKeys)
     }
 
@@ -671,7 +717,16 @@ export function createGame(
             driver: sd?.driver === true,
           }, car.rig.def)
         } else {
-          if (p.char.group.parent !== scene) scene.add(p.char.group)
+          if (p.char.group.parent !== scene) {
+            scene.add(p.char.group)
+            // Reparenting from a seat anchor keeps local coords (0,0,0):
+            // jump to the host pose before interpolating, not from the origin.
+            if (p.netPose) {
+              p.char.group.position.set(p.netPose.x, p.netPose.y, p.netPose.z)
+              p.char.yaw = p.netPose.yaw
+              p.char.group.rotation.set(0, p.char.yaw, 0)
+            }
+          }
           p.char.updateRemote(dt)
         }
       }
@@ -684,9 +739,11 @@ export function createGame(
           run: input.state.run, jump: netJumpQueued, jumpHeld: input.state.jumpHeld,
           drive: { throttle: -input.state.moveZ, steer: input.state.moveX, handbrake: input.state.jumpHeld },
           interact: netInteractQueued,
+          ragdoll: netRagdollQueued,
         })
         netInteractQueued = false
         netJumpQueued = false
+        netRagdollQueued = false
       }
     }
   }
@@ -724,7 +781,10 @@ export function createGame(
     if (paused && autoPauseOnFocusLoss) return
 
     const peerFocus: Array<{ x: number; z: number }> = []
-    for (const p of peers.values()) peerFocus.push({ x: p.char.position.x, z: p.char.position.z })
+    for (const p of peers.values()) {
+      p.char.group.getWorldPosition(_peerPos)
+      peerFocus.push({ x: _peerPos.x, z: _peerPos.z })
+    }
     updateFocus()
     world.update(focus.x, focus.z, peerFocus)
 
@@ -748,7 +808,7 @@ export function createGame(
     carAudio.update(dt, cars)
     // Tyre marks: laid under sliding wheels, faded out after a few seconds.
     skidMarks.update(dt, cars)
-    touch?.setDriving(cars.isDriving)
+    touch?.setDriving(cars.isDriving || (isClient && selfCar !== null))
 
     // Vehicle prompt: only when there is something to get into / out of.
     const candCar = cars.candidate ? cars.list[cars.candidate.car] : null
@@ -772,16 +832,17 @@ export function createGame(
 
     blipBuf.length = 0
     for (const [id, p] of peers) {
-      blipBuf.push({ x: p.char.position.x, z: p.char.position.z, color: colorForId(id) })
+      p.char.group.getWorldPosition(_peerPos)
+      blipBuf.push({ x: _peerPos.x, z: _peerPos.z, color: colorForId(id) })
     }
     hud.update(dt, {
       x: focus.x, z: focus.z,
       yaw: aboard ? carCam.yaw : local.yaw,
       camYaw: aboard ? carCam.yaw : cam.yaw,
       kmh,
-      driving: cars.isDriving,
-      gear: cars.driveInfo.gear,
-      rpm: cars.driveInfo.rpm,
+      driving: cars.isDriving || (isClient && selfCar !== null),
+      gear: car?.gear ?? cars.driveInfo.gear,
+      rpm: car?.rpm ?? cars.driveInfo.rpm,
       peers: blipBuf,
     })
 

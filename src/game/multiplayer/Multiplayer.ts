@@ -99,6 +99,7 @@ export class Multiplayer {
           run: msg.run, jump: msg.jump, jumpHeld: msg.jumpHeld ?? false,
           drive: msg.drive,
           interact: msg.interact,
+          ragdoll: msg.ragdoll,
         })
       }
     })
