@@ -46,16 +46,13 @@ export function doorGripAt(
   const side = sd.x >= 0 ? 1 : -1
 
   let hx: number, hy: number, hz: number
-  if (inside) {
-    // Inner panel beside the occupant, a little below shoulder height.
-    hx = side * (Math.abs(sd.x) + 0.5)
-    hy = sd.y + 0.26
-    hz = sd.z + 0.10
-  } else if (d.cut) {
+  if (d.cut) {
     hx = side > 0 ? d.cut.x1 : d.cut.x0
-    // Free edge = the door end farthest from the hinge.
+    // The handle sits a hand's width in from the free edge — not on the very
+    // last millimetre of a long coupe door.
     const mid = (d.cut.z0 + d.cut.z1) / 2
-    hz = d.hinge.z > mid ? d.cut.z0 : d.cut.z1
+    const free = d.hinge.z > mid ? d.cut.z0 : d.cut.z1
+    hz = free + (mid - free) * 0.16
     hy = d.cut.y0 + (d.cut.y1 - d.cut.y0) * 0.52
     // Nudge the point just inside the skin so the palm rests ON the handle
     // rather than floating outside the door.
@@ -65,6 +62,11 @@ export function doorGripAt(
     hy = 0.95
     hz = sd.z - 0.28
   }
+  // A handle far behind the seat is out of anyone's reach: keep it within
+  // arm's way of the occupant (long coupe doors).
+  hz = Math.max(sd.z - 0.34, Math.min(sd.z + 0.34, hz))
+  // Inside, it is the same handle through the door skin (a hand's width in).
+  if (inside) hx -= side * 0.05
 
   const a = d.open * frac
   const dx = hx - d.hinge.x

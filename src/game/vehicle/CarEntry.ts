@@ -80,6 +80,17 @@ export class CarEntry {
   private doorTarget = new THREE.Vector3()
   /** True once the walk-up to the kerb spot is done (entry side). */
   private atDoor = false
+  /** Seated rest pose of the rig root inside the seat anchor. */
+  private seatBase = new THREE.Vector3()
+  /** How far the body leans over toward the door to reach its handle (m). */
+  private static readonly REACH_SLIDE = 0.34
+  /** How long the hand takes to let go and the body to sit back (s). */
+  private static readonly DOOR_RELEASE = 0.3
+  /** 1 = hand on the door, 0 = off. Eased in by the beat, out after it. */
+  private doorStrength = 0
+  private doorSide = 1
+  private doorFrac = 0
+  private doorFading = false
 
   get active() { return this.phase !== 'idle' }
   /** True once the script owns the character (physics must not run). */
@@ -183,10 +194,11 @@ export class CarEntry {
         this.pose.blend = clamp01(u / 0.55)
         this.pose.tuck = Math.sin(clamp01(u) * Math.PI)
         this.pose.lean = 0.06 + 0.34 * this.pose.tuck
-        // Scripted path: kerb → over the sill → down onto the cushion.
-        const sx = spotCfg.x - sd.x
-        const sz = spotCfg.z - sd.z
-        const sy = -sd.y
+        // Scripted path: wherever the body is (it stepped in to reach the
+        // handle) → over the sill → down onto the cushion.
+        const sx = this.seatBase.x
+        const sz = this.seatBase.z
+        const sy = this.seatBase.y
         char.group.position.set(
           sx * (1 - e),
           sy * (1 - e) + Math.sin(u * Math.PI) * 0.1, // small hop over the sill
@@ -210,9 +222,10 @@ export class CarEntry {
         // The hand finds the inner handle and pulls the door shut with it.
         this.doorBeat(ctx, def, seat, doorIdx, S.doorClose, true)
         if (this.t >= S.doorReach + S.doorClose) {
-          this.pose.doorReach = 0
           this.onDoor?.(car, seat, 'shut')
-          // Passengers are done — only the driver works the key.
+          // Passengers are done — only the driver works the key. Either way
+          // the hand lets go over the release tween (enter/becomeReady), never
+          // with a cut.
           if (isDriver) { this.enter('reach') } else { this.becomeReady() }
         }
         break
@@ -258,10 +271,7 @@ export class CarEntry {
         car.engineOn = false
         const frac = this.doorBeat(ctx, def, seat, doorIdx, S.doorOpen, false)
         this.pose.lean = 0.06 + 0.3 * frac
-        if (this.t >= S.doorReach + S.doorOpen) {
-          this.pose.doorReach = 0
-          this.enter('climbOut')
-        }
+        if (this.t >= S.doorReach + S.doorOpen) this.enter('climbOut')
         break
       }
 
@@ -295,14 +305,33 @@ export class CarEntry {
         this.doorBeat(ctx, def, seat, doorIdx, S.doorClose, true)
         char.animateSeat(dt, this.pose, def)
         if (this.t >= S.doorReach + S.doorClose) {
-          const c = this.ctx?.car ?? null
-          this.pose.doorReach = 0
-          this.onDoor?.(car, seat, 'shut')
-          this.phase = 'idle'
-          this.ctx = null
-          if (c) this.onExited?.(c)
+          // The hand is still on the door: let the release tween finish
+          // before the sequence ends, so the arm settles instead of cutting.
+          this.doorFading = true
+          if (this.doorStrength <= 0.0005) {
+            const c = this.ctx?.car ?? null
+            this.onDoor?.(car, seat, 'shut')
+            this.phase = 'idle'
+            this.ctx = null
+            if (c) this.onExited?.(c)
+          }
         }
         break
+      }
+    }
+
+    // --- door-hand release tween ------------------------------------------
+    // After a door beat ends the hand lets go and the body settles back over
+    // DOOR_RELEASE seconds instead of cutting to the resting pose.
+    if (this.doorFading) {
+      this.doorStrength = Math.max(0, this.doorStrength - dt / CarEntry.DOOR_RELEASE)
+      this.applyDoorPose(ctx, def, seat, this.doorFrac)
+      if (this.doorStrength <= 0.0005) {
+        this.doorFading = false
+        this.doorStrength = 0
+        this.pose.doorReach = 0
+        this.pose.doorLean = 0
+        if (ctx.char.group.parent === anchor) ctx.char.group.position.copy(this.seatBase)
       }
     }
 
@@ -318,7 +347,8 @@ export class CarEntry {
     this.t = 0
     this.pose.reach = 0
     this.pose.twist = 0
-    this.pose.doorReach = 0
+    this.doorFading = this.doorStrength > 0.001
+    this.pose.doorArm = undefined // a new beat picks its arm again
     this.pose.lean = 0.06
     const c = this.ctx?.car ?? null
     if (c) this.onReady?.(c)
@@ -327,7 +357,13 @@ export class CarEntry {
   private enter(p: EnterPhase) {
     this.phase = p
     this.t = 0
-    this.pose.doorReach = 0
+    // The climb ends ON the seat, so that is where the body rests from now on.
+    if (p === 'settle') this.seatBase.set(0, 0, 0)
+    // Letting go of the door is a tween, not a cut: the fade keeps running
+    // through the next beat (see update) and settles the body back on the
+    // seat instead of snapping it there.
+    this.doorFading = this.doorStrength > 0.001
+    this.pose.doorArm = undefined // a new beat picks its arm again
   }
 
   /**
@@ -354,24 +390,93 @@ export class CarEntry {
       ? THREE.MathUtils.lerp(1, HAND_FRAC, ease(reach)) * (1 - swing)
       : swing
     if (doorIdx !== null) ctx.car.setDoor(doorIdx, frac)
-    // Standing outside: step in to the door so the handle is inside the arm's
-    // reach, then hold that spot while the door swings.
-    if (ctx.char.group.parent !== ctx.car.seatAnchor(seat)) this.stepToReach(ctx, def, seat, reach)
-    // Let go once the door is past the hand's reach.
-    const grip = closing ? reach : reach * (1 - clamp01((frac - HAND_FRAC) / 0.12))
-    this.pose.doorReach = clamp01(grip)
-    this.pose.doorTarget = this.doorTarget
-    if (!this.handleLocal(ctx, frac, this.doorTarget)) { this.pose.doorReach = 0; return frac }
-    // The arm that works it is the one on the handle's side.
-    this.pose.doorArm = this.doorTarget.x >= 0 ? 'R' : 'L'
-    // Seated, the torso also leans into the reach (the arm is short).
+    this.doorFrac = frac
+    this.doorSide = this.seatDoorSide(def, seat)
     const seated = ctx.char.group.parent === ctx.car.seatAnchor(seat)
-    this.pose.doorLean = seated ? -Math.sign(this.doorTarget.x || 1) * 0.5 : 0
+    // Let go once the door is past the hand's reach.
+    // Letting go is a smooth release, not a snap: the hand stays on the door
+    // for a while after the hand-driven arc and eases off over the rest.
+    const release = closing ? 0 : ease(clamp01((frac - HAND_FRAC) / 0.3))
+    // Closing, the door starts wide open — further than the arm can reach.
+    // The hand only goes for the handle once the door is close enough, so
+    // the arm never snaps from a stretched-out pose to the handle.
+    const near = closing ? ease(clamp01((0.55 - frac) / 0.3)) : 1
+    const grip = clamp01(reach * near * (closing ? 1 : 1 - release))
+    if (!seated) this.stepToReach(ctx, def, seat, reach)
+    this.doorStrength = grip
+    this.doorFading = false
+    this.applyDoorPose(ctx, def, seat, frac)
     return frac
   }
 
+  /**
+   * Put the door-hand pose on the rig for the current `doorStrength`.
+   *
+   * Seated, the arm on its own is shorter than the gap between the seat and
+   * the door skin, so the pelvis slides over and the torso tips after it.
+   * The slide is clamped by `slideFor` so the body never passes through the
+   * door panel. Standing outside the seat blend is 0 and only the arm (plus
+   * its torso fold, in the pose solver) is used.
+   */
+  private applyDoorPose(ctx: EntryCtx, def: CarModelDef, seat: number, frac: number) {
+    const g = this.doorStrength
+    // While the reach is fading out the pose is frozen (re-solving could land
+    // in another basin and pop the arm).
+    this.pose.doorFrozen = this.doorFading
+    const e = ease(clamp01(g))
+    const seated = ctx.char.group.parent === ctx.car.seatAnchor(seat)
+    this.pose.doorReach = g
+    this.pose.doorTarget = this.doorTarget
+    if (seated) {
+      this.pose.doorLean = -this.doorSide * 0.75 * e
+      const slide = this.slideFor(ctx, def, seat) * e
+      ctx.char.group.position.set(
+        this.seatBase.x + this.doorSide * slide,
+        this.seatBase.y - 0.04 * e,
+        this.seatBase.z,
+      )
+    } else {
+      this.pose.doorLean = 0
+    }
+    // Resolve the handle in the rig's local space AFTER the body moved, so
+    // the target is the real handle, not where it was before the lean.
+    if (!this.handleLocal(ctx, frac, this.doorTarget)) { this.pose.doorReach = 0; return }
+    // Which arm is left to the solver: it picks the shoulder nearest the
+    // handle, which is not a fixed side once the body leans.
+  }
+
+  /**
+   * How far the pelvis may slide toward the door without the body ending up
+   * inside the door panel: the door skin owns the last few centimetres, and
+   * the torso lean pushes the chest/head further out than the hips go.
+   */
+  private slideFor(ctx: EntryCtx, def: CarModelDef, seat: number): number {
+    const h = doorGripAt(def, seat, 0, true, _handle)
+    const sd = def.seats[seat] ?? def.seats[0]
+    if (!h) return 0
+    const side = sd.x >= 0 ? 1 : -1
+    // How far the hand is short from the seated shoulder, so the pelvis only
+    // moves as much as the reach actually needs.
+    const arm = 0.61 * CONFIG.player.bodyScale
+    const dy = h.y - 0.97 // seated shoulder height in the car frame
+    const dz = h.z - (sd.z + 0.01)
+    const planar2 = arm * arm - dy * dy - dz * dz
+    const planar = planar2 > 0 ? Math.sqrt(planar2) : 0
+    const need = Math.abs(h.x - (sd.x + side * 0.19)) - planar
+    // Body half-width (shoulder) + the extra reach of the torso lean + skin:
+    // the body must never slide into the door panel.
+    const room = Math.abs(h.x) - Math.abs(sd.x) - 0.30
+    return Math.max(0, Math.min(CarEntry.REACH_SLIDE, room, need + 0.06))
+  }
+
   /** How far the body stands off the door skin while a hand is on the handle. */
-  private static readonly REACH_STANDOFF = 0.34
+  private static readonly REACH_STANDOFF = 0.24
+
+  /** Which way the seat's door is in the car frame (+1 / −1). */
+  private seatDoorSide(def: CarModelDef, seat: number): number {
+    const sd = def.seats[seat] ?? def.seats[0]
+    return (sd?.x ?? 0) >= 0 ? 1 : -1
+  }
 
   /** Ease the standing body from the kerb spot in to the door handle. */
   private stepToReach(ctx: EntryCtx, def: CarModelDef, seat: number, u: number) {
@@ -407,7 +512,9 @@ export class CarEntry {
     if (!h) return false
     if (ctx.char.group.parent === anchor) {
       const sd = def.seats[ctx.seat] ?? def.seats[0]
-      out.set(h.x - sd.x, h.y - sd.y, h.z - sd.z)
+      // The rig root sits at seat + group.position (it slides while leaning).
+      const g = ctx.char.group.position
+      out.set(h.x - sd.x - g.x, h.y - sd.y - g.y, h.z - sd.z - g.z)
       return true
     }
     const car = ctx.car
@@ -441,7 +548,8 @@ export class CarEntry {
     const lx = dx * cy - dz * sy
     const lz = dx * sy + dz * cy
     car.seatAnchor(seat).add(char.group)
-    char.group.position.set(lx - sd.x, -sd.y, lz - sd.z)
+    this.seatBase.set(lx - sd.x, -sd.y, lz - sd.z)
+    char.group.position.copy(this.seatBase)
     char.group.rotation.set(0, standYawOf(car.rig.def, seat), 0)
     char.velocity.set(0, 0, 0)
     char.speed = 0

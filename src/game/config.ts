@@ -358,7 +358,7 @@ export const CONFIG = {
     standSpot: { x: 1.62, z: 0.18 },
     // Sequence beat lengths in seconds (the whole enter is ~3.5 s).
     seq: {
-      doorReach: 0.3, // hand travels to the door handle before it moves
+      doorReach: 0.42, // hand travels to the door handle before it moves
       doorOpen: 0.55, // handle → door swings out
       climbIn: 0.85, // step up, tuck, drop into the seat
       settle: 0.2, // weight lands on the cushion

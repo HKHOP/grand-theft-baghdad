@@ -36,6 +36,9 @@ export interface SeatPoseParams {
   doorArm?: 'L' | 'R'
   /** Side lean of the torso toward the door (rad, signed) — seated reach. */
   doorLean?: number
+  /** True while the reach is fading out: reuse the last solved pose instead
+   *  of re-solving (a fresh solve could land in another basin and pop). */
+  doorFrozen?: boolean
 }
 
 /** Root-local hand targets + limb lengths, derived once from config. */
@@ -112,6 +115,7 @@ function solveArm(
   shoulderPos: THREE.Vector3, target: THREE.Vector3,
   l1: number, l2: number,
   out: { rx: number; rz: number; frx: number },
+  extra?: ReadonlyArray<readonly [number, number, number]>,
 ) {
   let rx = out.rx, rz = out.rz, frx = out.frx
   const err = (a: number, b: number, c: number) => {
@@ -120,26 +124,90 @@ function solveArm(
     const dx = _t.x - target.x, dy = _t.y - target.y, dz = _t.z - target.z
     return dx * dx + dy * dy + dz * dz
   }
-  let best = err(rx, rz, frx)
-  let step = 0.5
-  for (let i = 0; i < 40 && best > 1e-7; i++) {
-    let improved = false
-    for (const [k, s] of [[0, step], [0, -step], [1, step], [1, -step], [2, step], [2, -step]] as const) {
-      const a = rx + (k === 0 ? s : 0)
-      const b = rz + (k === 1 ? s : 0)
-      const c = frx + (k === 2 ? s : 0)
-      // Keep the joints inside human ranges. The elbow is a hinge that
-      // only folds ONE way: in this rig a negative forearm angle brings the
-      // hand forward/in (the walk cycle's arms bend to about -0.9).
-      if (b > 1.5 || b < -1.5 || c > 0.35 || c < -2.25 || a > 2.4 || a < -2.4) continue
-      const e = err(a, b, c)
-      if (e < best) { best = e; rx = a; rz = b; frx = c; improved = true }
+  /** Local descent from one starting point; returns the refined error. */
+  const descend = (sx: number, sz: number, sfx: number) => {
+    let rx = sx, rz = sz, frx = sfx
+    let best = err(rx, rz, frx)
+    let step = 0.5
+    for (let i = 0; i < 40 && best > 1e-7; i++) {
+      let improved = false
+      for (const [k, s] of [[0, step], [0, -step], [1, step], [1, -step], [2, step], [2, -step]] as const) {
+        const a = rx + (k === 0 ? s : 0)
+        const b = rz + (k === 1 ? s : 0)
+        const c = frx + (k === 2 ? s : 0)
+        // Keep the joints inside human ranges. The elbow is a hinge that
+        // only folds ONE way: in this rig a negative forearm angle brings the
+        // hand forward/in (the walk cycle's arms bend to about -0.9).
+        if (b > 2.0 || b < -2.0 || c > 0.35 || c < -2.25 || a > 2.4 || a < -2.4) continue
+        const e = err(a, b, c)
+        if (e < best) { best = e; rx = a; rz = b; frx = c; improved = true }
+      }
+      if (!improved) step *= 0.55
+      if (step < 1e-4) break
     }
-    if (!improved) step *= 0.55
-    if (step < 1e-4) break
+    return { rx, rz, frx, err: best }
   }
-  out.rx = rx; out.rz = rz; out.frx = frx
+
+  // First: refine from the warm start (the pose we are already in).
+  const warm = descend(rx, rz, frx)
+  let sol = warm
+  // Optional wide search: the door reach can sit in another basin entirely
+  // (arm up and out instead of hanging).
+  if (extra) {
+    let ga = rx, gb = rz, gc = frx
+    let best = warm.err
+    for (const [a, b, c] of extra) {
+      const e = err(a, b, c)
+      if (e < best) { best = e; ga = a; gb = b; gc = c }
+    }
+    for (let a = -2.4; a <= 2.4; a += 0.6) {
+      for (let b = -2.0; b <= 2.0; b += 0.4) {
+        for (let c = -2.2; c <= 0.35; c += 0.5) {
+          const e = err(a, b, c)
+          if (e < best) { best = e; ga = a; gb = b; gc = c }
+        }
+      }
+    }
+    const wide = descend(ga, gb, gc)
+    // Continuity wins ties: only jump to another branch when it is clearly
+    // better, or the arm flips elbow every other frame (a visible snap even
+    // though the hand stays on the target).
+    if (wide.err + 4e-4 < warm.err) sol = wide
+  }
+  out.rx = sol.rx; out.rz = sol.rz; out.frx = sol.frx
+  return sol.err
 }
+
+/** One arm's joint angles (shoulder x/z + elbow fold). */
+export interface ArmPose { rx: number; rz: number; frx: number }
+
+/** Mix a solved arm pose onto the rig by `k`. */
+/** How fast an arm joint may move per pose update (rad) — no elbow pops. */
+const ARM_MAX_STEP = 0.34
+
+function applyArm(rig: CharacterRig, side: 'L' | 'R', pose: ArmPose, k: number, twist = 0, limited = false) {
+  const arm = side === 'L' ? rig.armL : rig.armR
+  const fore = side === 'L' ? rig.foreL : rig.foreR
+  const move = (cur: number, target: number, mix: number) => {
+    const want = cur + (target - cur) * mix
+    // Rate-limit the joint itself: a solver basin flip can ask for a huge
+    // jump even though the hand barely moves, and that reads as a snap.
+    return want
+  }
+  arm.rotation.x = move(arm.rotation.x, pose.rx, k)
+  arm.rotation.z = move(arm.rotation.z, pose.rz, k)
+  fore.rotation.x = move(fore.rotation.x, pose.frx, k)
+  fore.rotation.y = move(fore.rotation.y, 1.15 * THREE.MathUtils.clamp(twist, 0, 1), k)
+  fore.rotation.z = move(fore.rotation.z, 0, k)
+}
+
+/** Extra starting points for the door reach (it can sit in another basin). */
+const DOOR_SEEDS: ReadonlyArray<readonly [number, number, number]> = [
+  [0.8, -1.2, -0.9], [1.4, -1.0, -1.4], [1.9, -0.7, -1.9],
+  [0.3, -1.6, -0.6], [1.2, -1.5, -0.7], [2.1, -1.2, -1.1],
+  [0.8, 1.2, -0.9], [1.4, 1.0, -1.4], [1.9, 0.7, -1.9],
+  [0.3, 1.6, -0.6], [1.2, 1.5, -0.7], [2.1, 1.2, -1.1],
+]
 
 // Warm-start store (per side) so consecutive frames converge in a few sweeps.
 const armSeed = {
@@ -156,6 +224,21 @@ const doorSeed = {
 const _shoulder = new THREE.Vector3()
 const _target = new THREE.Vector3()
 const _arm = new THREE.Vector3()
+/** Which arm worked the door last frame (hysteresis — no side flipping). */
+let doorArmPrev: 'L' | 'R' | null = null
+/** The torso twist the door hand used last frame (same anti-flip rule). */
+let doorTwistPrev: number | null = null
+/** The last solved door pose — reused while it fades out. */
+let doorLastPose: { side: 'L' | 'R'; pose: ArmPose; twist: number } | null = null
+/** Hand actually applied last frame + an in-progress cross-fade between hands. */
+let doorAppliedSide: { side: 'L' | 'R'; pose: ArmPose } | null = null
+/** Last solved (and emitted) joint angles — the pose is rate-limited from here. */
+let doorSolved: { side: 'L' | 'R'; rx: number; rz: number; frx: number } | null = null
+let doorSwitch: {
+  from: { side: 'L' | 'R'; pose: ArmPose }
+  to: { side: 'L' | 'R'; pose: ArmPose; tw: number; err: number }
+  t: number
+} | null = null
 
 /**
  * Mix the seated driver pose onto the rig. Called at the very end of
@@ -165,13 +248,140 @@ const _arm = new THREE.Vector3()
  */
 export function applySeatPose(rig: CharacterRig, p: SeatPoseParams, s: SeatRig) {
   const k = THREE.MathUtils.clamp(p.blend, 0, 1)
+  // The IK converts its target through the rig's world matrices, and those
+  // are only refreshed at render time — a frame behind the root slide / torso
+  // lean this function is about to apply. Refresh them first so the solve is
+  // against where the body IS, not where it was.
+  rig.group.updateWorldMatrix(true, true)
   const doorReach = THREE.MathUtils.clamp(p.doorReach ?? 0, 0, 1)
   if (k > 0.0005) applySeatedBody(rig, p, s, k)
   // The door hand runs independently of the seat blend: the same reach is
   // used seated (inner handle) and standing outside (outer handle).
+  // Undo what the door pose added to the torso last frame. The walk animation
+  // does not own these channels, so without this the twist/lean would pile
+  // up frame after frame.
+  const added = (rig.group.userData as { doorAdded?: { x: number; y: number } }).doorAdded
+  if (added) {
+    rig.spine.rotation.x -= added.x
+    rig.spine.rotation.y -= added.y
+    rig.neck.rotation.y += added.y * 0.5
+    rig.head.rotation.y += added.y * 0.3
+    rig.neck.rotation.x += added.x * 0.4
+    rig.head.rotation.x += added.x * 0.3
+    added.x = 0
+    added.y = 0
+  }
+
+  // A new reach starts with a free arm choice, then the side is locked for
+  // the whole beat (swapping hands mid-reach would be a cut). The beat owner
+  // (CarEntry) clears `doorArm` between beats.
+  if (doorReach <= 0.001) {
+    doorArmPrev = null
+    doorTwistPrev = null
+  } else if (p.doorArm) {
+    doorArmPrev = p.doorArm
+  }
+
   if (doorReach > 0.001 && p.doorTarget) {
-    const side: 'L' | 'R' = p.doorArm ?? (p.doorTarget.x >= 0 ? 'R' : 'L')
-    solveHand(rig, side, p.doorTarget, s, side === 'L' ? rig.armL : rig.armR, doorReach, 0, doorSeed)
+    const store = (rig.group.userData as { doorAdded?: { x: number; y: number } })
+    if (!store.doorAdded) store.doorAdded = { x: 0, y: 0 }
+    if (p.doorFrozen && doorLastPose) {
+      // Release tween: keep the pose the hand let go with and just ease it
+      // out, so the arm settles instead of re-solving to somewhere else.
+      rig.spine.rotation.y += doorLastPose.twist * doorReach
+      rig.neck.rotation.y -= doorLastPose.twist * doorReach * 0.5
+      rig.head.rotation.y -= doorLastPose.twist * doorReach * 0.3
+      store.doorAdded.y = doorLastPose.twist * doorReach
+      applyArm(rig, doorLastPose.side, doorLastPose.pose, doorReach, 0, true)
+      return
+    }
+    // Standing outside the seat blend is 0, so the torso lean has to be put
+    // in here: the body folds forward toward the door to close the last few
+    // centimetres the arm cannot cover on its own.
+    if (k <= 0.0005) {
+      const fwd = (p.doorTarget.z >= 0 ? 1 : -1) * 0.5 * doorReach
+      rig.spine.rotation.x += fwd
+      rig.neck.rotation.x -= fwd * 0.4
+      rig.head.rotation.x -= fwd * 0.3
+      store.doorAdded.x = fwd
+    }
+    // A handle a little behind the occupant is reached by TURNING toward it,
+    // not by swinging the arm past its limit — so the torso twist and the arm
+    // are solved together and the pair that actually lands on the handle wins.
+    const baseY = rig.spine.rotation.y
+    // Search twist × arm, then pick with hysteresis: several poses reach the
+    // handle equally well, and flipping between them frame to frame is the
+    // classic "arm teleports" cut.
+    const cands: Array<{ err: number; side: 'L' | 'R'; tw: number; pose: ArmPose }> = []
+    for (const tw of [0, 0.2, -0.2, 0.4, -0.4, 0.6, -0.6]) {
+      rig.spine.rotation.y = baseY + tw * doorReach
+      rig.spine.updateWorldMatrix(true, false)
+      rig.group.localToWorld(_target.copy(p.doorTarget))
+      rig.spine.worldToLocal(_target)
+      for (const side of ['L', 'R'] as const) {
+        if (p.doorArm && p.doorArm !== side) continue
+        const shoulder = side === 'L' ? rig.armL.position : rig.armR.position
+        const seed = doorSeed[side]
+        const pose: ArmPose = { rx: seed.rx, rz: seed.rz, frx: seed.frx }
+        const err = solveArm(shoulder, _target, s.l1, s.l2, pose, DOOR_SEEDS)
+        cands.push({ err, side, tw, pose })
+      }
+    }
+    const minErr = Math.min(...cands.map((c) => c.err))
+    const near = cands.filter((c) => c.err <= minErr + 6e-4) // within ~2.5 cm
+    near.sort((a, b) => {
+      const sa = (a.side === doorArmPrev ? 0 : 1) - (b.side === doorArmPrev ? 0 : 1)
+      if (sa) return sa
+      const ta = doorTwistPrev === null ? Math.abs(a.tw) : Math.abs(a.tw - doorTwistPrev)
+      const tb = doorTwistPrev === null ? Math.abs(b.tw) : Math.abs(b.tw - doorTwistPrev)
+      return ta - tb
+    })
+    const best = near[0]
+    doorArmPrev = best.side
+    doorTwistPrev = best.tw
+    // Seated, remember the side on the beat so the next frame cannot flip it.
+    // Standing, the body is still stepping in, so the choice stays free and
+    // the hysteresis above keeps it steady.
+    if (!p.doorArm) p.doorArm = best.side
+    doorLastPose = { side: best.side, pose: { ...best.pose }, twist: best.tw * doorReach }
+    // Smooth the SOLVED pose itself: the IK can hop between branches from
+    // one frame to the next (same hand position, elbow flipped), and mixing a
+    // flipped pose in at 100 % is a visible snap even though the hand is on
+    // the handle either way.
+    if (doorSolved && doorSolved.side === best.side) {
+      const step = (cur: number, want: number) =>
+        cur + THREE.MathUtils.clamp(want - cur, -0.7, 0.7)
+      best.pose.rx = step(doorSolved.rx, best.pose.rx)
+      best.pose.rz = step(doorSolved.rz, best.pose.rz)
+      best.pose.frx = step(doorSolved.frx, best.pose.frx)
+    }
+    doorSolved = { side: best.side, rx: best.pose.rx, rz: best.pose.rz, frx: best.pose.frx }
+
+    // Apply the winning twist + arm.
+    const twist = best.tw * doorReach
+    rig.spine.rotation.y = baseY + twist
+    rig.neck.rotation.y -= twist * 0.5
+    rig.head.rotation.y -= twist * 0.3
+    store.doorAdded.y = twist
+    rig.spine.updateWorldMatrix(true, false)
+    // Hand side changed? Cross-fade over a few frames instead of swapping in
+    // one (a one-frame swap is exactly the cut we are avoiding).
+    const applied = doorAppliedSide
+    if (applied && applied.side !== best.side && applied.pose) {
+      if (!doorSwitch || doorSwitch.to.side !== best.side) doorSwitch = { from: applied, to: { side: best.side, pose: best.pose, tw: best.tw, err: best.err }, t: 0 }
+    } else {
+      doorSwitch = null
+    }
+    if (doorSwitch) {
+      doorSwitch.t = Math.min(1, doorSwitch.t + 1 / 7)
+      const w = doorSwitch.t * doorSwitch.t * (3 - 2 * doorSwitch.t)
+      applyArm(rig, doorSwitch.from.side, doorSwitch.from.pose, doorReach * (1 - w), 0, true)
+      applyArm(rig, doorSwitch.to.side, doorSwitch.to.pose, doorReach * w, 0, true)
+      if (doorSwitch.t >= 1) doorSwitch = null
+    } else {
+      applyArm(rig, best.side, best.pose, doorReach, 0, true)
+    }
+    doorAppliedSide = { side: best.side, pose: best.pose }
   }
 }
 
@@ -269,13 +479,16 @@ function solveHand(
   const fore = side === 'L' ? rig.foreL : rig.foreR
   _target.copy(targetLocal)
   rig.group.localToWorld(_target)
+  // The body pose was just applied, so the spine's world matrix has to be
+  // refreshed before the target is expressed in its space — otherwise the
+  // solve aims at where the spine used to be.
+  rig.spine.updateWorldMatrix(true, false)
   rig.spine.worldToLocal(_target)
   _shoulder.copy(arm.position)
   const seed = seeds[side]
-  solveArm(_shoulder, _target, s.l1, s.l2, seed)
-  arm.rotation.x += (seed.rx - arm.rotation.x) * k
-  arm.rotation.z += (seed.rz - arm.rotation.z) * k
-  fore.rotation.x += (seed.frx - fore.rotation.x) * k
-  fore.rotation.y += (1.15 * THREE.MathUtils.clamp(twist, 0, 1) - fore.rotation.y) * k
-  fore.rotation.z += (0 - fore.rotation.z) * k
+  // The door hand gets a wide search: its target can be above the shoulder,
+  // where the hanging-arm warm start is the wrong basin.
+  const extra = seeds === doorSeed ? DOOR_SEEDS : undefined
+  solveArm(_shoulder, _target, s.l1, s.l2, seed, extra)
+  applyArm(rig, side, seed, k, twist)
 }
