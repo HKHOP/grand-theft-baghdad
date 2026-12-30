@@ -229,5 +229,29 @@ console.log('\n4. car-vs-car crumples both shells')
     `A ${fmt(moved(panelOf(ra), beforeA), 3)} m · B ${fmt(moved(panelOf(rb), beforeB), 3)} m`)
 }
 
+console.log('\n5. a blown-up car cannot be driven')
+{
+  const rig = mockRig('sports')
+  const car = new Car(rig)
+  car.placeAt(0, 0, 0, flat)
+  car.engineOn = true
+  // Healthy: full throttle moves it (sanity check for the test itself).
+  for (let i = 0; i < 60; i++) car.step(DT, { throttle: 1, steer: 0, handbrake: false }, [], flat, asphalt)
+  const healthyZ = car.z
+  // Blow it up, then hold the throttle down for two seconds.
+  car.health.crash(160, () => 0)
+  check('the car is wrecked', car.health.exploded && !car.health.canRun)
+  // Bring the wreck to rest, then hold the throttle: no drive force is left.
+  car.p.vx = 0; car.p.vz = 0; car.p.yawRate = 0; car.speed = 0
+  const z0 = car.z
+  for (let i = 0; i < 120; i++) {
+    car.step(DT, { throttle: 1, steer: 0, handbrake: false }, [], flat, asphalt)
+  }
+  const rolled = Math.abs(car.z - z0)
+  check('a healthy car drives off with the throttle held', healthyZ > 3, `${fmt(healthyZ, 1)} m`)
+  check('a blown-up car does not move under full throttle', rolled < 0.5,
+    `rolled ${fmt(rolled, 2)} m in 2 s (power ${car.health.power})`)
+}
+
 console.log(failures === 0 ? '\nALL CRASH CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`)
 process.exit(failures === 0 ? 0 : 1)
