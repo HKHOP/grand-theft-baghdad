@@ -70,6 +70,41 @@ console.log('open field')
   const d = camera.position.distanceTo(new THREE.Vector3(focus.x, focus.y + cfg.eyeHeight, focus.z))
   ok(Math.abs(d - cam.distance) < 0.35, `boom sits at the requested distance (${d.toFixed(2)} m vs ${cam.distance})`)
   ok(camera.position.y > 0, `lens above the ground (${camera.position.y.toFixed(2)} m)`)
+  ok(!cam.characterHidden, 'avatar stays visible in the open (camera not inside it)')
+}
+
+// --- 1b. Tight alcove: boom collapses inside the avatar → hide it -----------
+console.log('tight alcove (camera inside the character)')
+{
+  // Back wall right behind (+Z) and side wall right beside (+X) force both
+  // the boom and the shoulder offset to collapse to minBoom.
+  const back = box(-3, 3, 0.35, 2)
+  const side = box(0.3, 2, -2, 2)
+  const cam = new ThirdPersonCamera([back, side], () => 0)
+  const focus = new THREE.Vector3(0, 0, 0)
+  let flips = 0, was = null
+  for (let i = 0; i < 120; i++) {
+    cam.update(camera, focus, DT, i === 0)
+    if (i > 10) {
+      if (was !== null && cam.characterHidden !== was) flips++
+      was = cam.characterHidden
+    }
+  }
+  const bodyR = Math.hypot(camera.position.x - focus.x, camera.position.z - focus.z)
+  ok(bodyR < cfg.characterHideRadius, `lens collapsed into the avatar (${bodyR.toFixed(2)} m from body axis)`)
+  ok(cam.characterHidden, 'avatar hidden while the lens is inside it')
+  ok(flips === 0, `no hide/show flicker at the boundary (${flips} flips)`)
+  ok(!inside(camera.position, back) && !inside(camera.position, side), 'lens stays out of the walls')
+
+  // Walk clear: the boom releases and the avatar becomes visible again.
+  let frames = 0
+  while (frames < 600 && cam.characterHidden) {
+    focus.z -= 4 * DT
+    cam.update(camera, focus, DT, false)
+    frames++
+  }
+  ok(!cam.characterHidden, `avatar visible again once the lens clears (${(frames / 60).toFixed(2)} s)`)
+  ok(frames < 180, `released promptly (${(frames / 60).toFixed(2)} s)`)
 }
 
 // --- 2. Wall directly behind ------------------------------------------------

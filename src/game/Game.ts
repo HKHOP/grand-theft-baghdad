@@ -817,6 +817,10 @@ export function createGame(
     wasInCar = inCarView
     if (inCarView) carCam.update(camera, car!, dt, colliders, cars.boxesOf(car))
     else cam.update(camera, local.position, dt, snapCam)
+    // Client-only visual: when the on-foot boom collapses inside the avatar
+    // (no room behind in a tight spot), hide OUR mesh so the lens never sits
+    // inside it. Other players still see us normally; nothing is networked.
+    local.group.visible = inCarView || !cam.characterHidden
     snapCam = false
 
     // Car audio follows the cars every render frame (smooth panning).

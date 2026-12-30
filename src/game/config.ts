@@ -397,6 +397,12 @@ export const CONFIG = {
     shoulder: 0.22, // character offset: fraction of half-frame width (0 = centred, 0.22 ≈ 39% from left)
     collisionPad: 0.25, // keep the boom this far off walls/blocks
     minBoom: 0.15, // hard near-plane clearance when a wall is right behind the head
+    // Hide the local avatar's mesh when the collision-shortened boom puts
+    // the lens inside its body (no room to fit behind in a tight spot).
+    // Hysteresis between hide/show stops flicker at the boundary.
+    characterHideRadius: 0.42, // m: horizontal distance from the body axis
+    characterShowRadius: 0.58, // m: release distance once hidden
+    characterHideHeight: 1.45, // m above the feet: above the head isn't "inside"
     // Collision easing (1/s). Pull-in is instant (the lens must never sit
     // inside a wall); these only smooth the RELEASE back out and the shoulder
     // shift, which is what makes a wall clip feel sticky or jumpy.

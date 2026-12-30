@@ -140,6 +140,7 @@ export class ThirdPersonCamera {
     this.boom = CONFIG.camera.distance
     this.goalHist.length = 0
     this.shoulder = 0
+    this.characterHidden = false
     this.yawShown.reset(Math.PI)
     this.pitchShown.reset(CONFIG.camera.pitch)
     // Forget the follow point so the next update snaps to the character.
@@ -150,6 +151,12 @@ export class ThirdPersonCamera {
 
   /** Current (eased) boom length in metres — exposed for the camera tests. */
   get boomLength() { return this.boom }
+  /**
+   * True when the collision-shortened boom puts the lens inside the local
+   * avatar's body (tight spot with no room behind). The game hides only the
+   * local avatar mesh while this is set — a client-side visual, never sent.
+   */
+  characterHidden = false
 
   /** Wish direction (world space) for a camera-relative move input. */
   moveToWorld(moveX: number, moveZ: number, out: THREE.Vector3) {
@@ -296,6 +303,15 @@ export class ThirdPersonCamera {
       aimY += floor - camY
       camY = floor
     }
+
+    // Hide the local avatar's mesh when the lens is inside its body (a tight
+    // spot forced the boom to collapse). Hysteresis avoids boundary flicker.
+    const bodyR = Math.hypot(camX - this.eye.x, camZ - this.eye.z)
+    const bodyY = camY - this.eye.y
+    const nearBody = bodyY > -0.05 && bodyY < cfg.characterHideHeight
+    if (!nearBody) this.characterHidden = false
+    else if (this.characterHidden) this.characterHidden = bodyR < cfg.characterShowRadius
+    else this.characterHidden = bodyR < cfg.characterHideRadius
 
     // Everything feeding the pose is already eased, so the lens is placed
     // exactly — no second positional lerp that would lag behind a wall
