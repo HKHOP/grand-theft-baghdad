@@ -36,7 +36,17 @@ await esbuild.build({
   platform: 'node',
   target: 'node20',
   logLevel: 'error',
-  loader: { '.mp3': 'text', '.wav': 'text' },
+  // Asset imports become their file name, so the graph can say WHICH clip a
+  // source plays without dragging audio bytes into the bundle.
+  plugins: [{
+    name: 'sound-name',
+    setup(b) {
+      b.onLoad({ filter: /\.(mp3|wav)$/ }, (a) => ({
+        contents: `export default ${JSON.stringify(path.basename(a.path))}`,
+        loader: 'js',
+      }))
+    },
+  }],
 })
 fs.writeFileSync(path.join(outDir, 'package.json'), '{"type":"module"}')
 
@@ -140,6 +150,7 @@ await new Promise((r) => setTimeout(r, 40)) // decode + preload
 // --- a fake car + manager --------------------------------------------------
 const car = {
   x: 30, y: 0.5, z: -12, yaw: 0, engineOn: false, rpm: 0, lastHit: null,
+  skid: 0, surface: 'asphalt', airborne: false,
   rig: { def: { seats: [{ x: 0.39, z: -0.03, driver: true }, { x: -0.39, z: -0.03 }] } },
 }
 const cars = { list: [car], entry: {} }
@@ -194,6 +205,61 @@ cars.entry.onDoor(car, 0, 'shut')
 ok(Src.all.length === 2, 'door open + shut each play a sound')
 ok(Src.all.every((s) => !s.loop), 'door sounds are one-shots')
 ok(Math.abs(Panner.all[0].pos[2] - (car.z - 0.03)) < 0.6, `door sound is placed at the door (z=${Panner.all[0].pos[2].toFixed(2)} vs car ${car.z})`)
+
+// Two close takes in the bank: a close must not always be the same recording.
+{
+  const seen = new Set()
+  for (let i = 0; i < 30; i++) { resetCounters(); cars.entry.onDoor(car, 0, 'open'); seen.add(Src.all[0]?.buffer?.url ?? '') }
+  ok(seen.size === 2, `door close picks randomly between the ${seen.size} takes`)
+}
+
+console.log('tyre screech')
+{
+  // parked: no screech
+  resetCounters()
+  car.skid = 0; car.surface = 'asphalt'
+  audio.update(1 / 60, cars)
+  ok(!Src.all.some((s) => s.loop), 'no tyre loop while the car is not sliding')
+
+  // sliding on tarmac → the road screech loop
+  resetCounters()
+  car.skid = 0.6
+  audio.update(1 / 60, cars)
+  const loop = Src.all.find((s) => s.loop)
+  ok(!!loop, 'sliding starts a looping tyre screech')
+  ok(String(loop?.buffer?.url ?? '').includes('tyre-screech-road'), `tarmac uses the road screech (${loop?.buffer?.url})`)
+  const pan = Panner.all[Panner.all.length - 1]
+  ok(pan.panningModel === 'HRTF' && Math.abs(pan.pos[0] - car.x) < 0.01, 'the screech is spatial and sits at the car')
+  ok(loop.playbackRate.value > 0.9, `slide intensity pitches it (${loop.playbackRate.value.toFixed(2)}×)`)
+
+  // keep sliding — same loop, no stacking
+  const before = Src.all.length
+  car.x = 40
+  audio.update(1 / 60, cars)
+  ok(Src.all.length === before, 'holding the slide does not stack a second loop')
+  ok(Math.abs(pan.pos[0] - 40) < 0.01, 'the screech panner follows the car')
+
+  // off-road → the loose-surface recording, trimmed to its audible window
+  resetCounters()
+  car.surface = 'sand'
+  audio.update(1 / 60, cars)
+  const sandy = Src.all.find((s) => s.loop)
+  ok(String(sandy?.buffer?.url ?? '').includes('tyre-screech-sand'), `sand switches to the gravel screech (${sandy?.buffer?.url})`)
+  ok(sandy.loopStart === 0.45 && sandy.loopEnd === 1.94, `its loop window skips the silence (${sandy.loopStart}–${sandy.loopEnd} s)`)
+
+  // stop sliding → the loop stops
+  const prevLoop = sandy
+  car.skid = 0
+  audio.update(1 / 60, cars)
+  ok(prevLoop.stopped !== null, 'grip restored stops the screech')
+
+  // airborne: no screech even at full slide
+  resetCounters()
+  car.skid = 0.9; car.airborne = true
+  audio.update(1 / 60, cars)
+  ok(!Src.all.some((s) => s.loop), 'no tyre loop while airborne')
+  car.airborne = false; car.skid = 0
+}
 
 console.log('horn')
 resetCounters()

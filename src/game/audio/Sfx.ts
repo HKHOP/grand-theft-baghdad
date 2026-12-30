@@ -45,6 +45,10 @@ export interface SpatialOpts {
   max?: number
   /** Inverse-distance rolloff (1 = physical, higher = tighter). */
   rolloff?: number
+  /** Loop window inside the buffer (seconds) — trims leading/trailing
+   *  silence out of a recorded loop without editing the asset. */
+  loopStart?: number
+  loopEnd?: number
 }
 
 /** A sound that keeps playing in the world and can be moved (car engine). */
@@ -297,6 +301,10 @@ export function createSfx(): Sfx {
       const src = c.createBufferSource()
       src.buffer = buf
       src.loop = true
+      // Trimmed loop window (a recording with silence at the head/tail would
+      // otherwise tick every time it wraps).
+      if (opts.loopStart !== undefined) src.loopStart = opts.loopStart
+      if (opts.loopEnd !== undefined) src.loopEnd = opts.loopEnd
       src.playbackRate.value = rate
       const g = c.createGain()
       g.gain.value = 0

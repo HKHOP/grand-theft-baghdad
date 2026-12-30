@@ -13,9 +13,12 @@ import type { Cars } from '../vehicle/Cars'
  *   engine idle   loop, panned at the car, pitch/level track rpm
  *   ignition      random take out of the start bank, the moment the key
  *                 turns 60 % (CarEntry.onEngineStart)
- *   doors         soft close when a door swings open, the slam when it lands
+ *   doors         soft close when a door swings open (two takes, random),
+ *                 the slam when it lands
  *   horn          held (H / pad X / touch HORN) → repeats every 0.5 s
  *   glass         a hard impact (lastHit) breaks a window
+ *   tyres         a looping screech that follows how hard the car is sliding,
+ *                 tarmac vs loose ground
  */
 
 /** Engine loop tuning. The idle recording is a steady ~800 rpm bed. */
@@ -39,8 +42,22 @@ interface EngineVoice {
   sounded: boolean
 }
 
+/** Tyre screech loop: follows the car, swaps sound with the surface. */
+interface SkidVoice {
+  handle: SpatialVoice
+  road: boolean
+}
+
+/** Skid thresholds (0..1 slide) with hysteresis so it never chatters. */
+const SKID_ON = 0.22
+const SKID_OFF = 0.1
+const SKID_REF = 6
+const SKID_MAX = 95
+const SKID_ROLLOFF = 1.0
+
 export class CarAudio {
   private voices = new Map<Car, EngineVoice>()
+  private skids = new Map<Car, SkidVoice>()
   private glassAt = new Map<Car, number>()
   private hornVoice: { handle: SpatialVoice; car: Car; at: number } | null = null
   private clock = 0
@@ -55,7 +72,13 @@ export class CarAudio {
     entry.onEngineStart = (car) => this.ignition(car)
     entry.onDoor = (car, seat, phase) => {
       const p = this.doorPoint(car, seat)
-      this.one(phase === 'open' ? CAR_SOUNDS.doorClose : CAR_SOUNDS.doorSlam, p.x, p.y, p.z, 2.5, 45)
+      if (phase === 'open') {
+        // Two close takes — pick one at random, like the ignition bank.
+        const bank = CAR_SOUNDS.doorClose
+        this.one(bank[(Math.random() * bank.length) | 0], p.x, p.y, p.z, 2.5, 45)
+      } else {
+        this.one(CAR_SOUNDS.doorSlam, p.x, p.y, p.z, 2.5, 45)
+      }
     }
   }
 
@@ -89,6 +112,36 @@ export class CarAudio {
         this.voices.delete(car)
       }
 
+      // --- tyre screech -------------------------------------------------
+      // A loop that follows the car while it is sliding, fading with how
+      // hard it slides and swapping to the loose-surface recording off-road.
+      const skid = Math.max(0, Math.min(1, car.skid))
+      const loose = car.surface === 'sand' || car.surface === 'dirt' || car.surface === 'grass'
+      let sv = this.skids.get(car)
+      const shouldPlay = skid > (sv ? SKID_OFF : SKID_ON) && !car.airborne
+      if (shouldPlay) {
+        const wantRoad = !loose
+        const snd = wantRoad ? CAR_SOUNDS.skidRoad : CAR_SOUNDS.skidSand
+        const level = snd.gain * (0.3 + 0.7 * skid)
+        const rate = 0.92 + 0.16 * skid
+        if (!sv || sv.road !== wantRoad) {
+          // First slide, or the surface changed under the wheels: (re)start
+          // the loop with the matching recording.
+          if (sv) { sv.handle.stop(0.08); this.skids.delete(car) }
+          const h = this.sfx.loopAt(snd.url, car.x, car.y + 0.35, car.z, {
+            gain: level, rate,
+            ref: SKID_REF, max: SKID_MAX, rolloff: SKID_ROLLOFF,
+            loopStart: snd.loopStart, loopEnd: snd.loopEnd,
+          }, 0.08)
+          if (h) this.skids.set(car, { handle: h, road: wantRoad })
+        } else {
+          sv.handle.set(car.x, car.y + 0.35, car.z, rate, level)
+        }
+      } else if (sv) {
+        sv.handle.stop(0.18)
+        this.skids.delete(car)
+      }
+
       // Hard impact → glass (with a cooldown so a scrape doesn't shatter
       // every frame).
       const hit = car.lastHit
@@ -106,6 +159,12 @@ export class CarAudio {
       if (!seen.has(car)) {
         v.handle.stop(0.1)
         this.voices.delete(car)
+      }
+    }
+    for (const [car, v] of this.skids) {
+      if (!seen.has(car)) {
+        v.handle.stop(0.1)
+        this.skids.delete(car)
       }
     }
   }
@@ -139,6 +198,8 @@ export class CarAudio {
   dispose() {
     for (const v of this.voices.values()) v.handle.stop(0.05)
     this.voices.clear()
+    for (const v of this.skids.values()) v.handle.stop(0.05)
+    this.skids.clear()
     this.hornVoice?.handle.stop(0.05)
     this.hornVoice = null
     this.glassAt.clear()
