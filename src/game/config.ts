@@ -331,6 +331,10 @@ export const CONFIG = {
     boomRelease: 5.5,
     shoulderIn: 26,
     shoulderOut: 9,
+    // Render-pose easing (1/s): hides the fixed-step sim staircase on >60 Hz
+    // displays. Higher = tighter to the character, lower = smoother.
+    followRate: 30,
+    lookRate: 32,
   },
   network: {
     snapshotRate: 20, // Hz (host -> everyone)

@@ -1,12 +1,14 @@
 import * as THREE from 'three'
 import { CONFIG } from '../config'
-import { rayBoxHit } from '../camera/ThirdPersonCamera'
+import { rayBoxHit, SmoothFollow } from '../camera/ThirdPersonCamera'
 import type { BoxCollider } from '../world/types'
 import type { Car } from './Car'
 
 const C = CONFIG.car
 /** Near-plane clearance: a wall hugging the car may pull the boom this close. */
 const CAM_MIN_BOOM = 0.3
+/** Two-pole follow rate (1/s) for the chase point — hides the 60 Hz staircase. */
+const CAM_FOLLOW = 34
 
 /**
  * Chase camera for a driven car. Same drag-to-look contract as the on-foot
@@ -25,6 +27,13 @@ export class CarCamera {
   distance = C.camDistance
   private pos = new THREE.Vector3()
   private look = new THREE.Vector3()
+  /** Eased follow point: the car advances in fixed sim steps, so tracking the
+   *  raw position stairs on the lens. Two-pole follow = glued on, no judder. */
+  private eye = new THREE.Vector3()
+  private ex = new SmoothFollow()
+  private ey = new SmoothFollow()
+  private ez = new SmoothFollow()
+  private hasEye = false
   /** Eased boom length (m): pulled in instantly by a wall, released smoothly. */
   private boom = C.camDistance
   /** Absolute look yaw (world) — the last thing the chase view looked along. */
@@ -73,7 +82,18 @@ export class CarCamera {
 
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch)
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw)
-    const eyeX = car.x, eyeY = car.y + C.camEye, eyeZ = car.z
+    if (hardSnap || !this.hasEye) {
+      this.hasEye = true
+      this.eye.set(car.x, car.y + C.camEye, car.z)
+      this.ex.reset(car.x); this.ey.reset(car.y + C.camEye); this.ez.reset(car.z)
+    } else {
+      this.eye.set(
+        this.ex.step(car.x, CAM_FOLLOW, dt),
+        this.ey.step(car.y + C.camEye, CAM_FOLLOW, dt),
+        this.ez.step(car.z, CAM_FOLLOW, dt),
+      )
+    }
+    const eyeX = this.eye.x, eyeY = this.eye.y, eyeZ = this.eye.z
 
     // Boom ray: from the car's eye straight back to where the lens wants to
     // be. Shorten on contact; pull in HARD (never inside a wall) and release
@@ -107,6 +127,9 @@ export class CarCamera {
     camera.lookAt(this.look)
   }
 
+  /** Current (eased) boom length in metres — exposed for the camera tests. */
+  get boomLength() { return this.boom }
+
   /** Hard-cut to the chase pose (used when the player first gets in). */
   snap(car: Car) {
     this.yaw = car.yaw + this.yawOffset
@@ -114,6 +137,7 @@ export class CarCamera {
     this.pitch = C.camPitch
     this.distance = C.camDistance
     this.boom = C.camDistance
+    this.hasEye = false
     this.snapped = true
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch)
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw)

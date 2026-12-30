@@ -14,14 +14,16 @@
  * Run: node scripts/test-camera.mjs
  */
 import esbuild from 'esbuild'
-import { createRequire } from 'node:module'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import path from 'node:path'
 import fs from 'node:fs'
+import * as THREE from 'three'
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const outDir = path.join(root, '.tmp-test-cam')
 fs.rmSync(outDir, { recursive: true, force: true })
+// ESM + splitting so the tests and the camera code share ONE CONFIG object
+// (lets a scenario flip a tuning knob and re-measure).
 await esbuild.build({
   entryPoints: {
     cam: 'src/game/camera/ThirdPersonCamera.ts',
@@ -31,18 +33,18 @@ await esbuild.build({
   outdir: outDir,
   absWorkingDir: root,
   bundle: true,
-  format: 'cjs',
+  splitting: true,
+  format: 'esm',
   platform: 'node',
   target: 'node20',
   external: ['three'],
   logLevel: 'error',
-  outExtension: { '.js': '.cjs' },
 })
-const require = createRequire(import.meta.url)
-const THREE = require('three')
-const { ThirdPersonCamera } = require(path.join(outDir, 'cam.cjs'))
-const { CarCamera } = require(path.join(outDir, 'carcam.cjs'))
-const { CONFIG } = require(path.join(outDir, 'cfg.cjs'))
+fs.writeFileSync(path.join(outDir, 'package.json'), '{"type":"module"}')
+const load = (f) => import(pathToFileURL(path.join(outDir, f)).href)
+const { ThirdPersonCamera } = await load('cam.js')
+const { CarCamera } = await load('carcam.js')
+const { CONFIG } = await load('cfg.js')
 
 let fails = 0
 const ok = (cond, msg) => {
@@ -114,16 +116,23 @@ console.log('leaving cover')
   const focus = new THREE.Vector3(0, 0, 0)
   const cam = new ThirdPersonCamera([wall], () => 0)
   for (let i = 0; i < 120; i++) cam.update(camera, focus, DT, i === 0)
-  const pulledIn = camera.position.distanceTo(new THREE.Vector3(0, cfg.eyeHeight, 0))
-  // Step the focus well clear of the wall so the ray is free again.
-  focus.set(0, 0, -12)
-  cam.update(camera, focus, DT, false)
-  const after1 = camera.position.distanceTo(new THREE.Vector3(0, cfg.eyeHeight, -12))
-  ok(after1 - pulledIn < 0.5, `first frame after clearing cover only eases out (${pulledIn.toFixed(2)} → ${after1.toFixed(2)} m)`)
+  const pulledIn = cam.boomLength
+  // Walk straight away from the wall at 4 m/s until the ray is clear again.
   let frames = 0
-  while (frames < 240 && Math.abs(camera.position.distanceTo(new THREE.Vector3(0, cfg.eyeHeight, -12)) - cam.distance) > 0.1) {
-    cam.update(camera, focus, DT, false); frames++
+  let firstClear = null
+  while (frames < 600 && cam.boomLength < cam.distance - 0.01) {
+    focus.z -= 4 * DT
+    cam.update(camera, focus, DT, false)
+    frames++
+    if (firstClear === null && cam.boomLength >= cam.distance - 0.01 && frames < 2) firstClear = cam.boomLength
   }
+  ok(frames < 300, `boom releases as the player walks clear (${(frames / 60).toFixed(2)} s)`)
+  // One more frame must not snap it back out.
+  const b0 = cam.boomLength
+  focus.z -= 4 * DT
+  cam.update(camera, focus, DT, false)
+  ok(cam.boomLength - b0 < 0.5, `no pop on release (${b0.toFixed(2)} → ${cam.boomLength.toFixed(2)} m)`)
+  ok(pulledIn < cam.distance - 0.5, `was pulled in to ${pulledIn.toFixed(2)} m before releasing`)
   ok(frames < 180, `boom returns to full distance in ${(frames / 60).toFixed(2)} s`)
 }
 
@@ -135,6 +144,61 @@ console.log('terrain floor')
   cam.pitch = cfg.pitchMin // looking up, boom wants to dip down
   for (let i = 0; i < 120; i++) cam.update(camera, focus, DT, i === 0)
   ok(camera.position.y >= 3.4, `lens stays above the hill (y=${camera.position.y.toFixed(2)})`)
+}
+
+// --- 5b. 60 Hz sim on a 144 Hz display (walking + mouse look) ---------------
+console.log('walking on a high-refresh display')
+{
+  const cam = new ThirdPersonCamera([], () => 0)
+  const focus = new THREE.Vector3(0, 0, 0)
+  const RENDER = 1 / 144
+  const SIM = 1 / 60
+  // Measure the worst frame-to-frame change-in-step (a staircase shows up as
+  // big alternating steps, smooth motion as an even step size).
+  const run = (c) => {
+    const f = new THREE.Vector3(0, 0, 0)
+    let simAcc = 0, yawTarget = Math.PI
+    let posJerk = 0, dirJerk = 0
+    let prevPos = null, prevDelta = null, prevDir = null, prevDirStep = null
+    const dir = new THREE.Vector3()
+    for (let i = 0; i < 300; i++) {
+      simAcc += RENDER
+      while (simAcc >= SIM) {
+        simAcc -= SIM
+        f.z -= 1.5 * SIM
+        yawTarget += 0.02 // steady drag delivered on the sim tick, like input.poll
+        c.yaw = yawTarget
+      }
+      c.update(camera, f, RENDER, i === 0)
+      if (i > 3) {
+        const delta = camera.position.clone().sub(prevPos)
+        if (prevDelta) posJerk = Math.max(posJerk, Math.abs(delta.length() - prevDelta.length()))
+        prevDelta = delta
+        camera.getWorldDirection(dir)
+        const ds = prevDir ? dir.clone().sub(prevDir).length() : 0
+        if (prevDirStep !== null) dirJerk = Math.max(dirJerk, Math.abs(ds - prevDirStep))
+        prevDirStep = ds
+        prevDir = dir.clone()
+      }
+      prevPos = camera.position.clone()
+    }
+    return { posJerk, dirJerk, behind: camera.position.distanceTo(new THREE.Vector3(f.x, f.y + cfg.eyeHeight, f.z)) }
+  }
+  const smoothed = run(new ThirdPersonCamera([], () => 0))
+  // Baseline: the same walk with the render easing effectively off (what
+  // raw fixed-step values fed straight into the lens look like).
+  const rawFollow = cfg.followRate, rawLook = cfg.lookRate
+  cfg.followRate = 1e6; cfg.lookRate = 1e6
+  const raw = run(new ThirdPersonCamera([], () => 0))
+  cfg.followRate = rawFollow; cfg.lookRate = rawLook
+
+  console.log(`       raw: pos ${raw.posJerk.toFixed(4)} m · dir ${raw.dirJerk.toFixed(5)} rad`)
+  console.log(`       eased: pos ${smoothed.posJerk.toFixed(4)} m · dir ${smoothed.dirJerk.toFixed(5)} rad`)
+  ok(smoothed.behind < 2.4, `camera still locked to the character (${smoothed.behind.toFixed(2)} m back)`)
+  ok(smoothed.posJerk < raw.posJerk * 0.5,
+    `position steps evenly between sim ticks (${smoothed.posJerk.toFixed(4)} m vs raw ${raw.posJerk.toFixed(4)} m)`)
+  ok(smoothed.dirJerk < raw.dirJerk * 0.5,
+    `view rotation is smooth (${smoothed.dirJerk.toFixed(5)} rad vs raw ${raw.dirJerk.toFixed(5)} rad)`)
 }
 
 // --- 6. Car chase boom ------------------------------------------------------
@@ -151,13 +215,40 @@ console.log('car chase camera')
   const d = camera.position.distanceTo(new THREE.Vector3(car.x, car.y + CONFIG.car.camEye, car.z))
   ok(d < cc.distance, `car boom pulled in (${d.toFixed(2)} m)`)
   // Drive clear: the boom releases smoothly then settles at full length.
-  car.z = -60
-  cc.update(camera, car, DT, [wall], ignore)
-  const after1 = camera.position.distanceTo(new THREE.Vector3(car.x, car.y + CONFIG.car.camEye, car.z))
-  ok(after1 - d < 1.5, `car boom eases out rather than popping (${d.toFixed(2)} → ${after1.toFixed(2)} m)`)
+  const pulledIn = cc.boomLength
+  let frames = 0
+  while (frames < 600 && cc.boomLength < cc.distance - 0.05) {
+    car.z -= 15 * DT
+    cc.update(camera, car, DT, [wall], ignore)
+    frames++
+  }
+  ok(frames < 300, `car boom releases as the car drives clear (${(frames / 60).toFixed(2)} s, from ${pulledIn.toFixed(2)} m)`)
   for (let i = 0; i < 240; i++) cc.update(camera, car, DT, [wall], ignore)
   const settled = camera.position.distanceTo(new THREE.Vector3(car.x, car.y + CONFIG.car.camEye, car.z))
   ok(Math.abs(settled - cc.distance) < 0.9, `car boom settles near the requested distance (${settled.toFixed(2)} m vs ${cc.distance})`)
+
+  // Driving at 20 m/s on a 144 Hz display: same sim-staircase check as on foot.
+  const RENDER = 1 / 144, SIM = 1 / 60
+  const drive = (c) => {
+    const c2 = { x: 0, y: 0, z: 0, yaw: Math.PI, speed: 20 }
+    c.snap(c2) // settle the view behind the car first, as when getting in
+    let acc = 0, jerk = 0, prevPos = null, prevDelta = null
+    for (let i = 0; i < 300; i++) {
+      acc += RENDER
+      while (acc >= SIM) { acc -= SIM; c2.z -= 20 * SIM }
+      c.update(camera, c2, RENDER, [], new Set())
+      if (i > 3) {
+        const delta = camera.position.clone().sub(prevPos)
+        if (prevDelta) jerk = Math.max(jerk, Math.abs(delta.length() - prevDelta.length()))
+        prevDelta = delta
+      }
+      prevPos = camera.position.clone()
+    }
+    return jerk
+  }
+  const eased = drive(new CarCamera())
+  // An unsmoothed chase camera jumps 20 m/s ÷ 60 Hz = 0.33 m on sim ticks.
+  ok(eased < 0.03, `car chase position steps evenly between sim ticks (max jerk ${eased.toFixed(4)} m vs 0.33 m raw)`)
 }
 
 fs.rmSync(outDir, { recursive: true, force: true })

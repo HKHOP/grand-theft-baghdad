@@ -2,8 +2,6 @@ import * as THREE from 'three'
 import { CONFIG } from '../config'
 import type { BoxCollider } from '../world/types'
 
-const _tmpLook = new THREE.Vector3()
-
 /** Camera-relative wish direction for ANY yaw (local player or a remote
  *  player's input replayed on the host). Input convention: moveZ = -1 forward. */
 export function cameraRelativeWish(moveX: number, moveZ: number, yaw: number, out: THREE.Vector3) {
@@ -12,6 +10,28 @@ export function cameraRelativeWish(moveX: number, moveZ: number, yaw: number, ou
   out.set(-moveZ * sin - moveX * cos, 0, -moveZ * cos + moveX * sin)
   if (out.lengthSq() > 1) out.normalize()
   return out
+}
+
+/** Two-pole exponential follow: the sim advances in fixed steps while the
+ *  render runs at the display rate, so a raw value stairs on the lens. A
+ *  single pole trades that judder against lag; two poles kill the staircase
+ *  and stay tight (the same trick camera rigs use for damped follow). */
+export class SmoothFollow {
+  private a = 0
+  private b = 0
+  private ready = false
+
+  reset(v: number) { this.a = v; this.b = v; this.ready = true; return v }
+
+  get value() { return this.b }
+
+  step(target: number, rate: number, dt: number) {
+    if (!this.ready) return this.reset(target)
+    const k = 1 - Math.exp(-rate * dt)
+    this.a += (target - this.a) * k
+    this.b += (this.a - this.b) * k
+    return this.b
+  }
 }
 
 /** Nearest ray/AABB hit distance within [0, maxT], or Infinity if clear.
@@ -65,6 +85,16 @@ export class ThirdPersonCamera {
   private boom = CONFIG.camera.distance
   /** Eased lateral shoulder offset (m). */
   private shoulder = 0
+  /** Eased follow point: the sim runs at a fixed 60 Hz while the render runs
+   *  at the display rate, so tracking the raw position stairs on the lens.
+   *  Two-pole follow keeps it glued to the character without judder. */
+  private fx = new SmoothFollow()
+  private fy = new SmoothFollow()
+  private fz = new SmoothFollow()
+  /** Eased yaw/pitch used for the pose only (input still reads the raw ones). */
+  private yawShown = new SmoothFollow()
+  private pitchShown = new SmoothFollow()
+  private eye = new THREE.Vector3()
   private pos = new THREE.Vector3()
   private look = new THREE.Vector3()
 
@@ -94,7 +124,16 @@ export class ThirdPersonCamera {
     this.distance = CONFIG.camera.distance
     this.boom = CONFIG.camera.distance
     this.shoulder = 0
+    this.yawShown.reset(Math.PI)
+    this.pitchShown.reset(CONFIG.camera.pitch)
+    // Forget the follow point so the next update snaps to the character.
+    this.needSnap = true
   }
+
+  private needSnap = true
+
+  /** Current (eased) boom length in metres — exposed for the camera tests. */
+  get boomLength() { return this.boom }
 
   /** Wish direction (world space) for a camera-relative move input. */
   moveToWorld(moveX: number, moveZ: number, out: THREE.Vector3) {
@@ -103,13 +142,33 @@ export class ThirdPersonCamera {
 
   update(camera: THREE.Camera, focus: THREE.Vector3, dt: number, snap = false) {
     const cfg = CONFIG.camera
-    const cp = Math.cos(this.pitch)
-    const sp = Math.sin(this.pitch)
-    const fwdX = Math.sin(this.yaw)
-    const fwdZ = Math.cos(this.yaw)
+    // Ease the follow point and the look direction for the RENDER pose. The
+    // simulation advances in fixed steps, so on a display faster than the sim
+    // the raw values move in a staircase — feeding those straight into the
+    // lens makes walking look jittery. Both eases are tight (a few frames of
+    // lag at most) so the camera still feels locked to the character.
+    if (snap || this.needSnap) {
+      this.needSnap = false
+      this.eye.copy(focus)
+      this.fx.reset(focus.x); this.fy.reset(focus.y); this.fz.reset(focus.z)
+      this.yawShown.reset(this.yaw); this.pitchShown.reset(this.pitch)
+    } else {
+      this.eye.set(
+        this.fx.step(focus.x, cfg.followRate, dt),
+        this.fy.step(focus.y, cfg.followRate, dt),
+        this.fz.step(focus.z, cfg.followRate, dt),
+      )
+      this.yawShown.step(this.yaw, cfg.lookRate, dt)
+      this.pitchShown.step(this.pitch, cfg.lookRate, dt)
+    }
+
+    const cp = Math.cos(this.pitchShown.value)
+    const sp = Math.sin(this.pitchShown.value)
+    const fwdX = Math.sin(this.yawShown.value)
+    const fwdZ = Math.cos(this.yawShown.value)
     const rightX = -fwdZ
     const rightZ = fwdX
-    const eyeX = focus.x, eyeY = focus.y + cfg.eyeHeight, eyeZ = focus.z
+    const eyeX = this.eye.x, eyeY = this.eye.y + cfg.eyeHeight, eyeZ = this.eye.z
 
     const persp = camera as THREE.PerspectiveCamera
     const aspect = persp.isPerspectiveCamera ? persp.aspect : 16 / 9
@@ -183,15 +242,11 @@ export class ThirdPersonCamera {
       camY = floor
     }
 
-    if (snap) {
-      this.pos.set(camX, camY, camZ)
-      this.look.set(lookX, aimY, lookZ)
-    } else {
-      // The boom is already eased, so the lens follows the character rigidly
-      // (no extra positional lag); only the look target is smoothed.
-      this.pos.set(camX, camY, camZ)
-      this.look.lerp(_tmpLook.set(lookX, aimY, lookZ), 1 - Math.exp(-18 * dt))
-    }
+    // Everything feeding the pose is already eased, so the lens is placed
+    // exactly — no second positional lerp that would lag behind a wall
+    // pull-in and let the near plane clip through it.
+    this.pos.set(camX, camY, camZ)
+    this.look.set(lookX, aimY, lookZ)
     camera.position.copy(this.pos)
     camera.lookAt(this.look)
   }
