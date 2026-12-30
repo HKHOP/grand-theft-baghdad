@@ -215,8 +215,8 @@ export class Cars {
       const bsp = Math.hypot(car.p.vx, car.p.vz)
       if (bsp >= C.bailSpeed) {
         const side = sd.x >= 0 ? 1 : -1
-        const outSpeed = 2.2 + bsp * 0.3
-        char.goRagdoll(car.p.vx * 0.88 + side * c * outSpeed, car.p.vz * 0.88 - side * s * outSpeed, C.bailUp)
+        const outSpeed = C.bailPush + bsp * C.bailPushSpeed
+        char.goRagdoll(car.p.vx * C.bailKeep + side * c * outSpeed, car.p.vz * C.bailKeep - side * s * outSpeed, C.bailUp)
       }
       this.swingDoor(ci, sd.door, 1, 0, 0.45)
       // engine off if the driver left

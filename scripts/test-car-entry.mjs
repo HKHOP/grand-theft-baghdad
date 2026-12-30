@@ -215,7 +215,10 @@ console.log('\n5. fast exit bails out ragdolling with the car\'s momentum')
   const vy = char.velocity.y
   console.log(`     car ${vBefore.toFixed(1)} m/s → body vx=${char.velocity.x.toFixed(1)} vz=${char.velocity.z.toFixed(1)} vy=${vy.toFixed(1)}`)
   check('body keeps most of the car momentum', vThrow > vBefore * 0.55, `${vThrow.toFixed(1)} m/s`)
-  check('thrown upward off the sill', vy > 0.5, `vy=${vy.toFixed(1)}`)
+  check('small upward pop off the sill (not kicked)', vy > 0.2 && vy < 1.2, `vy=${vy.toFixed(1)}`)
+  // Hilux driver door is on car-local −X; at yaw 0 the outward push is −X.
+  check('sideways push is gentle, not a kick', Math.abs(char.velocity.x) < 3.2,
+    `lateral vx=${char.velocity.x.toFixed(1)} m/s`)
   check('seat freed, no longer driving', cars.occupant(0, 0) === '' && cars.driving === null)
 
   // Let the ragdoll play out on foot: it should fall, land and settle.
@@ -228,6 +231,73 @@ console.log('\n5. fast exit bails out ragdolling with the car\'s momentum')
   }
   check('ragdoll falls and lands on the ground', landed || char.position.y <= 0.6,
     `y=${char.position.y.toFixed(2)} ragdolling=${char.ragdolling} gettingUp=${char.gettingUp}`)
+}
+
+// =========================================================================
+console.log('\n6. door already open: get-in must not reset it shut first')
+console.log('=========================================================================')
+// =========================================================================
+{
+  const { cars, car } = makeWorld()
+  const def = car.rig.def
+  const spot = seatStandSpot(def, 0)
+  // Door left wide open (e.g. from a bail-out), released to physics.
+  car.setDoor(0, 0.85)
+  runFor(cars, mkCharAt(spot.x + 30, spot.z), 0.5) // let the hand-release expire with nobody in it
+  const doorBefore = car.doorsOpen[0]
+  const char = mkCharAt(spot.x, spot.z)
+  cars.tryInteract(char, 'host')
+  runFor(cars, char, 0.3) // through the reach beat (old code snapped frac→0 here)
+  check('open door did not snap shut at beat start', car.doorsOpen[0] > 0.65,
+    `was ${doorBefore.toFixed(2)}, now ${car.doorsOpen[0].toFixed(2)}`)
+  const t = runFor(cars, char, 8, () => cars.entry.driving)
+  check('entry completes from an open door', cars.entry.driving === true, `ready after ${t.toFixed(1)} s`)
+}
+
+// =========================================================================
+console.log('\n7. door ajar: exit beat starts from the ajar angle, not from 0/1')
+console.log('=========================================================================')
+// =========================================================================
+{
+  const { cars, car } = makeWorld()
+  const { char } = seatedDriver(cars, car)
+  car.setDoor(0, 0.4)
+  runFor(cars, char, 0.4) // release to physics; ajar door hangs (parked)
+  const res = cars.tryInteract(char, 'host')
+  runFor(cars, char, 0.2) // openOut reach beat, swing has not moved yet
+  check('exit beat begins', res === 'exit' && cars.entry.phase === 'openOut', `phase=${cars.entry.phase}`)
+  check('ajar door not snapped during reach beat', car.doorsOpen[0] > 0.34,
+    `door ${car.doorsOpen[0].toFixed(2)}`)
+  runFor(cars, char, 6, () => !cars.entry.active)
+  check('exit completes and door ends shut', !cars.entry.active && Math.abs(car.doorsOpen[0]) < 0.02,
+    `door ${car.doorsOpen[0].toFixed(2)} latched=${car.isDoorLatched(0)}`)
+}
+
+// =========================================================================
+console.log('\n8. door-open sound fires when the panel moves, not at Interact')
+console.log('=========================================================================')
+// =========================================================================
+{
+  const { cars, car } = makeWorld()
+  const def = car.rig.def
+  const spot = seatStandSpot(def, 0)
+  const char = mkCharAt(spot.x, spot.z)
+  const events = []
+  let simT = 0
+  cars.entry.onDoor = (c, seat, phase) => events.push({ phase, t: simT, frac: c.doorsOpen[0] })
+  cars.tryInteract(char, 'host')
+  check('no open sound at Interact press', events.filter((e) => e.phase === 'open').length === 0)
+  for (let i = 0; i < 60 * 8 && !cars.entry.driving; i++) {
+    simT += DT
+    cars.step(DT, char, KEYS)
+  }
+  const opens = events.filter((e) => e.phase === 'open')
+  check('entry completed', cars.entry.driving === true)
+  check('exactly one open sound, as the panel starts moving',
+    opens.length === 1 && opens[0].t > 0.35 && opens[0].frac < 0.3,
+    opens.length ? `at t=${opens[0].t.toFixed(2)}s frac=${opens[0].frac.toFixed(2)}` : 'none')
+  check('shut sound when the door lands', events.some((e) => e.phase === 'shut' && e.frac < 0.02),
+    JSON.stringify(events.map((e) => e.phase)))
 }
 
 console.log(failures === 0 ? '\nALL CAR-ENTRY CHECKS PASSED' : `\n${failures} CAR-ENTRY CHECK(S) FAILED`)

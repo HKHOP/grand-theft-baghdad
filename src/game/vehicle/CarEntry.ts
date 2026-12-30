@@ -101,6 +101,11 @@ export class CarEntry {
   private doorSide = 1
   private doorFrac = 0
   private doorFading = false
+  /** Signature + starting fraction of the current door beat (see doorBeat). */
+  private beatSig = ''
+  private beatStart = 0
+  /** True once this beat's opening sound has fired (see doorBeat). */
+  private beatSnd = false
 
   get active() { return this.phase !== 'idle' }
   /** True during the get-in beats (door → wheel), i.e. an exit is not running. */
@@ -146,7 +151,8 @@ export class CarEntry {
     c.scripted = true // no world-collision shoves while a car owns the body
     c.flying = false
     c.swimming = false
-    this.onDoor?.(ctx.car, ctx.seat, 'open')
+    // No 'open' sound yet: doorBeat fires it when the panel actually starts
+    // swinging (after the walk-up and the hand reach), not at Interact time.
   }
 
   startExit(ctx: EntryCtx) {
@@ -158,7 +164,7 @@ export class CarEntry {
     this.finished = false
     this.atDoor = false
     this.pose = { blend: 1, tuck: 0, reach: 0, twist: 0, steer: 0, lean: 0.06, driver: sd.driver === true }
-    this.onDoor?.(ctx.car, ctx.seat, 'open')
+    // 'open' sound fires from doorBeat when the panel starts moving.
   }
 
   /** Fast exit (car moving): door flings open, then the body is thrown out. */
@@ -171,7 +177,7 @@ export class CarEntry {
     this.finished = false
     this.atDoor = false
     this.pose = { blend: 1, tuck: 0, reach: 0, twist: 0, steer: 0, lean: 0.06, driver: sd.driver === true }
-    this.onDoor?.(ctx.car, ctx.seat, 'open')
+    // 'open' sound fires from doorBeat when the panel starts moving.
   }
 
   /**
@@ -515,14 +521,32 @@ export class CarEntry {
   ): number {
     const reach = clamp01(this.t / S.doorReach)
     const swing = ease(clamp01((this.t - S.doorReach) / dur))
+    // The beat starts from wherever the door actually is right now — if it
+    // was already open (bail-out left it swinging, physics, net state…),
+    // opening must continue from there, not snap shut and reopen (the old
+    // hardcoded 0→1 / 1→0 beats reset the panel every get-in).
+    const sig = `${this.phase}:${closing ? 1 : 0}:${doorIdx}`
+    if (sig !== this.beatSig) {
+      this.beatSig = sig
+      this.beatStart = doorIdx !== null ? (ctx.car.doorsOpen[doorIdx] ?? 0) : 0
+      this.beatSnd = false
+    }
+    const start = this.beatStart
     // The arm is short, so a hand really only drives the part of the swing
     // that is within its reach (HAND_FRAC). The rest of the arc is the door's
     // own swing: closing, it is pulled in to the hand during the reach beat;
     // opening, it swings on after the push.
     const frac = closing
-      ? THREE.MathUtils.lerp(1, HAND_FRAC, ease(reach)) * (1 - swing)
-      : swing
+      ? THREE.MathUtils.lerp(start, Math.min(start, HAND_FRAC), ease(reach)) * (1 - swing)
+      : THREE.MathUtils.lerp(start, 1, swing)
     if (doorIdx !== null) ctx.car.setDoor(doorIdx, frac)
+    // Opening sound at the first frame the panel actually moves (the hand
+    // has finished its reach) — not when the sequence started, which played
+    // it seconds early. A door already open makes no new sound.
+    if (!closing && !this.beatSnd && swing > 0) {
+      this.beatSnd = true
+      if (start < 0.98) this.onDoor?.(ctx.car, seat, 'open')
+    }
     this.doorFrac = frac
     this.doorSide = this.seatDoorSide(def, seat)
     const seated = ctx.char.group.parent === ctx.car.seatAnchor(seat)
@@ -712,9 +736,9 @@ export class CarEntry {
     // Car-local +X (the door side) in world axes, as in standWorld.
     const outX = side * cy, outZ = -side * sy
     const sp = Math.hypot(car.p.vx, car.p.vz)
-    const outSpeed = 2.2 + sp * 0.3
-    const vx = car.p.vx * 0.88 + outX * outSpeed
-    const vz = car.p.vz * 0.88 + outZ * outSpeed
+    const outSpeed = CONFIG.car.bailPush + sp * CONFIG.car.bailPushSpeed
+    const vx = car.p.vx * CONFIG.car.bailKeep + outX * outSpeed
+    const vz = car.p.vz * CONFIG.car.bailKeep + outZ * outSpeed
     char.goRagdoll(vx, vz, CONFIG.car.bailUp)
     this.doorStrength = 0
     this.doorFading = false

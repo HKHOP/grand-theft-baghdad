@@ -460,7 +460,13 @@ export const CONFIG = {
     // GTA-style bail-out: exiting at/above this speed throws the character
     // out of the moving car into a ragdoll instead of the calm step-out.
     bailSpeed: 6, // m/s (~22 km/h)
-    bailUp: 2.2, // m/s upward pop on the throw (the ragdoll braces for the landing)
+    // The throw itself is gentle (GTA: you fall/tumble out, you are not
+    // kicked): keep most of the car's velocity, add a small sideways push
+    // off the sill and a tiny upward pop; the ragdoll braces for the landing.
+    bailKeep: 0.92, // fraction of the car's velocity the body keeps
+    bailPush: 0.9, // m/s sideways push off the sill (+ per-speed term below)
+    bailPushSpeed: 0.08, // extra sideways push per m/s of car speed
+    bailUp: 0.7, // m/s upward pop on the throw (the ragdoll braces for the landing)
     // Door panels are rigid bodies on their hinges (see Car.stepDoors): a
     // scripted setDoor() drives them kinematically while held (entry beats,
     // remote swings, net snapshots); released, they swing free under the
