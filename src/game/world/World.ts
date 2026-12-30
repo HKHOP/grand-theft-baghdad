@@ -16,6 +16,7 @@ import { getTerrain, groundAt, type Terrain } from './terrain'
 import { buildTerrainChunkGeometry, terrainMaterial } from './terrainMesh'
 import { buildWater } from './water'
 import { applyHeightFog, setHeightFogDensity } from './heightFog'
+import { applyShadowTier, ShadowFocus } from './shadows'
 import type { BoxCollider, Road, WorldMapData } from './types'
 
 export interface World {
@@ -69,33 +70,14 @@ function buildingMaterial(): THREE.MeshStandardMaterial {
 }
 
 /** Sky + sun lighting whose shadow frustum follows the player. */
-function buildSkyAndSun(scene: THREE.Scene, shadows: boolean): THREE.DirectionalLight {
+function buildSkyAndSun(scene: THREE.Scene, shadows: boolean, quality: Quality): THREE.DirectionalLight {
   scene.add(new THREE.HemisphereLight(0xd4e7ff, 0x9d8663, 1.05))
   const sun = new THREE.DirectionalLight(0xffe6bd, 2.25)
-  sun.position.set(90, 160, 55)
+  const off = CONFIG.shadows.sunOffset
+  sun.position.set(off[0], off[1], off[2])
+  // Tier params (resolution, reach, bias) live in world/shadows.ts.
   sun.castShadow = shadows
-  if (shadows) {
-    // Crisp directional shadows (renderer: PCFShadowMap + radius, Game.ts).
-    // Frustum ±55 m around the player at 2048² ≈ 5.4 cm/texel — the old
-    // ±90 m at 1024 on balanced was 17.6 cm/texel, the blurry mess.
-    // Shadow lengths at this sun elevation are ≤0.65× object height, so
-    // ±55 m covers everything legible in frame; the frustum follows the
-    // player (snapped to 2 m steps in update) so there is no fixed edge.
-    sun.shadow.mapSize.set(2048, 2048)
-    const s = 55
-    sun.shadow.camera.left = -s; sun.shadow.camera.right = s
-    sun.shadow.camera.top = s; sun.shadow.camera.bottom = -s
-    sun.shadow.camera.near = 50
-    sun.shadow.camera.far = 360
-    sun.shadow.bias = -0.0004
-    // 0.03 (was 0.06): normalBias offsets the receiver sample along its
-    // normal — 6 cm pushed samples clean off the character's limbs
-    // (r≈3–7 cm at bodyScale), leaking shadows so he stayed lit inside
-    // them. 3 cm still suppresses terrain acne at 5.4 cm texels with
-    // the slightly deeper bias above.
-    sun.shadow.normalBias = 0.03
-    sun.shadow.radius = 2
-  }
+  if (shadows) applyShadowTier(sun, quality)
   scene.add(sun)
   scene.add(sun.target)
   return sun
@@ -124,10 +106,14 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
   setHeightFogDensity(QUALITY_VIEW[opts.quality ?? 'high'].fogDensity)
 
   buildWater(scene)
-  const sun = buildSkyAndSun(scene, opts.shadows)
+  const sun = buildSkyAndSun(scene, opts.shadows, opts.quality ?? 'high')
   // Sky dome + volumetric clouds: the background is painted by the dome now,
   // so the flat clear colour stays only as a fallback behind it.
   const sky: Sky = buildSky(scene, sun.position.clone().sub(sun.target.position), opts.quality ?? 'high')
+
+  // Shadow frustum follows the player, snapped to whole shadow texels (see
+  // world/shadows.ts).
+  const shadowFocus = new ShadowFocus(sun, opts.quality ?? 'high')
 
   // Map overhaul switch: with stripMap the world is bare terrain (no roads,
   // blocks, landmarks or bridges) so it loads instantly while the new map
@@ -431,12 +417,7 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
     waterDepthAt,
     update(fx: number, fz: number, peers: ReadonlyArray<{ x: number; z: number }> = []) {
       sky.update(fx, fz, now() / 1000)
-      // Snap the sun shadow target to 2 m steps so texels don't shimmer.
-      const tx = Math.round(fx / 2) * 2
-      const tz = Math.round(fz / 2) * 2
-      sun.target.position.set(tx, 0, tz)
-      sun.position.set(tx + 90, 160, tz + 55)
-      sun.target.updateMatrixWorld()
+      shadowFocus.moveTo(fx, fz)
       updateStreaming(fx, fz, peers)
     },
     setQuality(q: Quality) {
@@ -444,6 +425,7 @@ export function buildWorld(scene: THREE.Scene, opts: { shadows: boolean; quality
       viewRadius = cfg.view
       setHeightFogDensity(cfg.fogDensity)
       sky.setQuality(q)
+      shadowFocus.setQuality(q)
       dirtyColliders = true
       lastFx = NaN
     },

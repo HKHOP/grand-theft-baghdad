@@ -323,6 +323,29 @@ export const CONFIG = {
     // Flip to false once the new map generator lands.
     stripMap: true,
   },
+  // Sun shadows. The shadow camera (an orthographic box) follows the player;
+  // `extent` is its half-width in metres — how far from the player shadows
+  // still exist. `mapSize` is the shadow-map resolution, and the two fight
+  // each other: texel size = 2·extent/mapSize, and beyond ~7 cm/texel the
+  // edges turn to mush. Push the extent out by doubling the map too.
+  shadows: {
+    // Light direction offset from the shadow focus point (world metres).
+    // 57° elevation: shadow lengths stay ≤ 0.65× object height.
+    sunOffset: [90, 160, 55] as [number, number, number],
+    tier: {
+      // mapSize / extent(m) / texel: 4096 & ±120 → 5.9 cm over 2× the old ±55.
+      high: { mapSize: 4096, extent: 120 },
+      // 2048 & ±72 → 7.0 cm, still 30% farther than the old ±55 at 2048.
+      balanced: { mapSize: 2048, extent: 72 },
+      // Shadows are off in performance (Game.ts); kept for a later toggle.
+      performance: { mapSize: 1024, extent: 48 },
+    },
+    near: 20, // light-space near plane (m): clears the tallest tower roof
+    far: 420, // light-space far plane (m): past the focus + the terrain below
+    bias: -0.0004,
+    normalBias: 0.03, // see the note in World.ts (limb-thin receivers)
+    radius: 2.5, // PCF kernel radius (softness of the penumbra, in texels)
+  },
   // Sky + volumetric clouds. Iraq is desert: a hard blue zenith, a dusty pale
   // horizon, and mostly EMPTY sky — long clear stretches, a few small flat-
   // based cumulus puffs, thin high cirrus streaks, and summer dust haze.
