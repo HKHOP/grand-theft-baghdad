@@ -4,9 +4,18 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#140c05" />
+    <meta name="description" content="Open-world 3D Baghdad: walk, drive, fly, ragdoll — alone or in a player-hosted room with friends." />
+    <!-- Installable app (PWA): manifest + icons live in public/, the service
+         worker in public/sw.js and is registered from src/menu/main.ts. -->
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icons/icon-180.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="GTB" />
     <title>Grand Theft Baghdad</title>
-    <script type="module" crossorigin src="./assets/index-CVwjkVrP.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-BgbkiXV7.css">
+    <script type="module" crossorigin src="./assets/index-BVglJN_8.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-D_36_gVG.css">
   </head>
   <body>
     <!-- ===== INTRO CUTSCENE (plays when the game opens, before the menu) =====
@@ -62,6 +71,7 @@
         </div>
         <button type="button" class="menu-item" style="--i:3" id="btn-controls" data-desc="Keyboard & mouse, touch, and gamepad layouts.">How to Play</button>
         <button type="button" class="menu-item" style="--i:4" id="btn-settings" data-desc="Graphics, camera sensitivity, and music.">Settings</button>
+        <button type="button" class="menu-item" style="--i:5" id="btn-install" data-desc="Install the game on this device — it opens like an app, from your home screen or desktop." hidden>Install Game</button>
         <p class="menu-desc" id="menu-desc">▶&nbsp; Sandbox Mode — the main game: the whole city, every car, no setup.</p>
         <p id="menu-status" class="status" role="status"></p>
       </nav>
