@@ -77,6 +77,7 @@ function mockRig(type, panelSize = [1.8, 1.0, 4.4]) {
   const door = new THREE.Group()
   const steer = new THREE.Group()
   const seat = new THREE.Group()
+  seat.name = 'car-seat-0' // the game parents a seated rider's rig here
   tilt.add(door, steer, seat)
   const rig = {
     root, tilt, doors: [], steer, seats: [seat], wheels: [],
@@ -337,6 +338,18 @@ console.log('\n7. an exploded car turns to soot')
   check('the body material is a per-car copy after scorching', cloned)
   check('the body turns dark (soot)', r < before * 0.3 && r > 0, `r ${before.toFixed(2)} → ${r.toFixed(2)} (×${k})`)
   check('the shared original material is untouched', Math.abs(mat.color.r - before) < 1e-9)
+
+  // A rider seated in the car must NOT be scorched with it (the character rig
+  // is parented to the seat anchor inside the car's tree).
+  const rig2 = mockRig('sports')
+  const riderMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.2, 0.6, 0.45) })
+  const rider = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.6, 0.3), riderMat)
+  rig2.seats[0].add(rider)
+  const car2 = new Car(rig2)
+  car2.placeAt(0, 0, 0, flat)
+  car2.scorch()
+  check('a seated rider keeps their own colours', rider.material === riderMat && riderMat.color.g === 0.6,
+    `rider material ${rider.material === riderMat ? 'untouched' : 'replaced'}, g=${riderMat.color.g.toFixed(2)}`)
 }
 
 console.log(failures === 0 ? '\nALL CRASH CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`)

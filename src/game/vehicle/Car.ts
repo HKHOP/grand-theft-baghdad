@@ -410,9 +410,16 @@ export class Car {
     if (this.scorched) return
     this.scorched = true
     const k = CONFIG.car.scorch
+    // A seated driver's rig is parented to a seat anchor INSIDE this tree, so
+    // the traverse has to skip those subtrees or the player they were sitting
+    // in gets painted soot too ("am coal now after i exploded").
+    const isRider = (o: THREE.Object3D) => {
+      for (let p = o.parent; p; p = p.parent) if (p.name.startsWith('car-seat')) return true
+      return false
+    }
     this.rig.root.traverse((o) => {
       const mesh = o as THREE.Mesh
-      if (!mesh.isMesh) return
+      if (!mesh.isMesh || isRider(mesh)) return
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
       const dark = mats.map((m) => {
         const c = (m as THREE.MeshStandardMaterial).clone()
