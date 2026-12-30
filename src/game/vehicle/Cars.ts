@@ -6,6 +6,7 @@ import { obbContact } from '../world/obb'
 import { Car } from './Car'
 import { CarEntry } from './CarEntry'
 import { createCarModel, type CarRig } from './CarModel'
+import { dentCar } from './deform'
 import type { CarNet } from '../multiplayer/protocol'
 import type { SurfaceFn } from './surface'
 
@@ -16,6 +17,8 @@ export interface CarsOptions {
   ground: (x: number, z: number, refY?: number) => number
   /** Surface under a point (asphalt / sand / dirt / grass / water). */
   surface: SurfaceFn
+  /** A car took a crash: who was driving it (id, '' if empty) + the impact. */
+  onCrash?: (driverId: string, impact: number) => void
 }
 
 /** The driving input a step needs (a subset of InputState). */
@@ -484,6 +487,16 @@ export class Cars {
     // --- car vs car -------------------------------------------------------
     this.resolveCarCar(dt)
 
+    // --- crashes hurt the driver (walls above, cars in resolveCarPair) -----
+    if (env.onCrash) {
+      for (let ci = 0; ci < this.list.length; ci++) {
+        const car = this.list[ci]
+        if (!car.crash) continue
+        const id = this.occupant(ci, driverSeatIndex(car.rig.def))
+        if (id) env.onCrash(id, car.crash.impact)
+      }
+    }
+
     // --- pedestrians get out of the way (or get knocked) ------------------
     if (char) this.knockCharacter(char)
 
@@ -631,7 +644,12 @@ export class Cars {
   private boxCache: ReadonlySet<BoxCollider> = EMPTY
 
   dispose(scene: THREE.Scene) {
-    for (const car of this.list) scene.remove(car.rig.root)
+    for (const car of this.list) {
+      scene.remove(car.rig.root)
+      // The dented body panels own a private copy of the geometry (see
+      // deform.ts) — the shared template buffers are freed elsewhere.
+      for (const p of car.rig.deform ?? []) p.mesh.geometry.dispose()
+    }
     this.list.length = 0
     this.driving = null
     this.entry.cancel()
@@ -674,6 +692,16 @@ export function resolveCarPair(a: Car, b: Car): number {
   const impact = Math.abs(vn)
   a.p.addDamage(impact)
   b.p.addDamage(impact)
+  // Dent both shells at the contact (a car-on-car crash crumples both).
+  const D = CONFIG.car.deform
+  if (impact > D.minImpact) {
+    const depth = Math.min(D.maxDepth, (impact - D.minImpact) * D.depthPerImpact)
+    const ya = a.p.y + D.hitHeight, yb = b.p.y + D.hitHeight
+    dentCar(a.rig.deform, px, ya, pz, nx, 0, nz, D.radius, depth)
+    dentCar(b.rig.deform, px, yb, pz, -nx, 0, -nz, D.radius, depth)
+    a.crash = { impact, x: px, y: ya, z: pz, nx, nz }
+    b.crash = { impact, x: px, y: yb, z: pz, nx: -nx, nz: -nz }
+  }
   // Water drags both cars to a stop when the wreck ends up in the river.
   if (a.surface === 'water' || b.surface === 'water') {
     a.p.vx *= 0.9; a.p.vz *= 0.9

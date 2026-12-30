@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { makeDeformable, type DeformPart } from './deform'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { CONFIG, type CarModelDef, type DoorCut } from '../config'
 import chargerUrl from '../assets/car/charger.glb?url'
@@ -56,6 +57,8 @@ export interface CarRig {
   lights: CarLights
   /** The model this rig came from (anchors, tuning, lamp names). */
   def: CarModelDef
+  /** Body panels that can be dented by crashes (see deform.ts). */
+  deform?: DeformPart[]
   dispose: () => void
 }
 
@@ -414,7 +417,7 @@ export async function createCarModel(model: string): Promise<CarRig> {
     front: i < 2,
     rest: w.rest,
   }))
-  return {
+  const rig: CarRig = {
     root,
     tilt: child('car-tilt'),
     doors: s.template.doors.map((_, i) => child(`car-door-${i}`)),
@@ -428,6 +431,9 @@ export async function createCarModel(model: string): Promise<CarRig> {
     def: s.template.def,
     dispose() {},
   }
+  // Own body geometry so crash dents are per-car (the clone shares buffers).
+  rig.deform = makeDeformable(rig)
+  return rig
 }
 
 /** Release every shared GPU buffer (called when the game is torn down). */

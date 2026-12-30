@@ -12,7 +12,7 @@
  */
 import { CONFIG } from '../config'
 
-export type DamageCause = 'fall' | 'car'
+export type DamageCause = 'fall' | 'car' | 'crash'
 
 /** Linear ramp: 0 below `safe`, `max` at or above `lethal`. */
 function ramp(speed: number, safe: number, lethal: number, max: number): number {
@@ -31,6 +31,12 @@ export function fallDamageFor(impactSpeed: number): number {
 export function carDamageFor(impactSpeed: number): number {
   const H = CONFIG.health
   return ramp(impactSpeed, H.carSafeSpeed, H.carLethalSpeed, H.max)
+}
+
+/** HP lost by crashing the car you are driving at `impactSpeed` m/s. */
+export function crashDamageFor(impactSpeed: number): number {
+  const H = CONFIG.health
+  return ramp(impactSpeed, H.crashSafeSpeed, H.crashLethalSpeed, H.max)
 }
 
 export class Health {
@@ -73,6 +79,11 @@ export class Health {
   /** A car hit at `impactSpeed` m/s. */
   damageCar(impactSpeed: number): number {
     return this.hurt('car', impactSpeed, carDamageFor(impactSpeed))
+  }
+
+  /** Crashing the car you are driving at `impactSpeed` m/s. */
+  damageCrash(impactSpeed: number): number {
+    return this.hurt('crash', impactSpeed, crashDamageFor(impactSpeed))
   }
 
   reset() {

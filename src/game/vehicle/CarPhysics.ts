@@ -328,6 +328,10 @@ export class CarPhysics {
    */
   step(dt: number, ctrl: CarControl, env: CarEnv) {
     if (!(dt > 0)) return
+    // Cleared once per FRAME, not per substep: at high tick rates this frame
+    // runs two 120 Hz substeps and the impact is usually in the first one —
+    // resetting inside the substep threw the crash away before anyone saw it.
+    this.lastHit = null
     this.acc += dt
     const h = 1 / P().hz
     let n = 0
@@ -714,7 +718,8 @@ export class CarPhysics {
     }
 
     // --- world collisions (impulse based, with yaw kick) -----------------------
-    this.lastHit = null
+    // (`lastHit` is cleared at the top of step() so a crash in an earlier
+    // substep of the same frame still reaches the caller.)
     this.resolveWorld(dt, env)
 
     // --- land safely on the ground: never let the chassis fall through -------
@@ -826,7 +831,7 @@ export class CarPhysics {
         if (!hit || impact > hit.impact) hit = { x: px, z: pz, nx, nz, impact }
       }
     }
-    if (hit) this.lastHit = hit
+    if (hit && (!this.lastHit || hit.impact > this.lastHit.impact)) this.lastHit = hit
   }
 
   private groundYAt(x: number, z: number, env: CarEnv) {

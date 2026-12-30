@@ -176,7 +176,14 @@ export function createGame(
   // --- Vehicles ---------------------------------------------------------
   // One shared Hellcat GLB, one car per CONFIG.car.spawns entry. Loading is
   // async (and already warm from preloadWorld) so the world paints first.
-  const cars = new Cars({ scene, colliders, ground, surface: world.surfaceKindAt })
+  const cars = new Cars({
+    scene, colliders, ground, surface: world.surfaceKindAt,
+    // Crashing hurts whoever is driving: their own health, by impact speed.
+    onCrash: (id, impact) => {
+      const victim = id === 'host' ? local : peers.get(id)?.char
+      victim?.health.damageCrash(impact)
+    },
+  })
   void cars.load()
   const skidMarks = new SkidMarks(scene)
   // The chase camera collides with the ground too (terrain + bridge deck the

@@ -3,6 +3,7 @@ import { CONFIG, CAR_SCALE as C_SCALE } from '../config'
 import type { BoxCollider } from '../world/types'
 import type { CarRig } from './CarModel'
 import { CarPhysics, type CarControl, type WheelSet, type WheelGeom } from './CarPhysics'
+import { dentCar } from './deform'
 import { vehicleType, type VehicleType } from './vehicleTypes'
 import type { SurfaceFn } from './surface'
 
@@ -25,6 +26,12 @@ export class Car {
   readonly type: VehicleType
   /** Headlight level 0…1 (a day/night cycle drives this). */
   headlights = 0
+  /**
+   * The crash this car just took (fresh each step, null when clean): the
+   * impact speed along the contact normal. Drives the driver's health and the
+   * HUD; the dent itself is applied to the body panels here.
+   */
+  crash: { impact: number; x: number; y: number; z: number; nx: number; nz: number } | null = null
   /** Door openings 0 (shut) … 1 (fully open), one per CarModelDef.doors entry. */
   doorsOpen: number[] = []
   /**
@@ -204,6 +211,19 @@ export class Car {
     this.p.step(dt, {
       throttle: input.throttle, steer: input.steer, handbrake: input.handbrake,
     }, { colliders, ground, surface: surf, ignore })
+    // --- crash: dent the panel where it was hit ----------------------------
+    this.crash = null
+    const hit = this.p.lastHit
+    const D = CONFIG.car.deform
+    if (hit && hit.impact > D.minImpact) {
+      const y = this.p.y + D.hitHeight
+      const depth = Math.min(D.maxDepth, (hit.impact - D.minImpact) * D.depthPerImpact)
+      // The contact normal points AWAY from the obstacle, so the metal is
+      // pushed along its negative.
+      dentCar(this.rig.deform, hit.x, y, hit.z, -hit.nx, 0, -hit.nz, D.radius, depth)
+      this.crash = { impact: hit.impact, x: hit.x, y, z: hit.z, nx: hit.nx, nz: hit.nz }
+    }
+
     this.stepDoors(dt)
 
     // --- lamps -------------------------------------------------------------

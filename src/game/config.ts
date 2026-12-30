@@ -378,6 +378,10 @@ export const CONFIG = {
     // Car: 4 m/s (14 km/h) is a shove, 22 m/s (80 km/h) is fatal.
     carSafeSpeed: 4,
     carLethalSpeed: 22,
+    // Crashing the car you are DRIVING: the impact speed along the wall's
+    // normal. 5 m/s (18 km/h) is a bump, 22 m/s (80 km/h) is fatal.
+    crashSafeSpeed: 5,
+    crashLethalSpeed: 22,
     invulnTime: 0.8, // s of immunity after a hit (no double-dipping)
   },
   player: {
@@ -481,6 +485,15 @@ export const CONFIG = {
   // from the mesh (bounds of the door / steering / seat / start button),
   // so re-measure with scripts/measure-car.mjs if the GLB is ever swapped.
   car: {
+    // --- crash deformation (vehicle/deform.ts) ---------------------------
+    // A hit dents the panel around the contact point and hurts the driver.
+    deform: {
+      minImpact: 3.5, // m/s along the normal before a panel dents at all
+      radius: 0.85, // m: falloff radius of one dent around the contact
+      depthPerImpact: 0.022, // m of dent per m/s of impact speed
+      maxDepth: 0.38, // m: a vertex never leaves the original shape further
+      hitHeight: 0.55, // m above the car's origin where the contact is placed
+    },
     // --- getting in ------------------------------------------------------
     // Prompt + interact reach, measured from the driver's door (car-local
     // x = +1.06 is the door skin). Wide enough to grab it from the kerb
