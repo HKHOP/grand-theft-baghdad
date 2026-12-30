@@ -81,8 +81,10 @@ export class ThirdPersonCamera {
   distance = CONFIG.camera.distance
   private colliders: readonly BoxCollider[]
   private groundAt: ((x: number, z: number) => number) | null
-  /** Eased boom length (m) — pulled in instantly, released smoothly. */
+  /** Eased boom length (m) — pulled in fast (rate-limited), released smoothly. */
   private boom = CONFIG.camera.distance
+  /** Recent raw boom goals for the median filter (see CONFIG.camera.boomFilterFrames). */
+  private goalHist: number[] = []
   /** Eased lateral shoulder offset (m). */
   private shoulder = 0
   /** Eased follow point: the sim runs at a fixed 60 Hz while the render runs
@@ -123,6 +125,7 @@ export class ThirdPersonCamera {
     this.pitch = CONFIG.camera.pitch
     this.distance = CONFIG.camera.distance
     this.boom = CONFIG.camera.distance
+    this.goalHist.length = 0
     this.shoulder = 0
     this.yawShown.reset(Math.PI)
     this.pitchShown.reset(CONFIG.camera.pitch)
@@ -209,26 +212,73 @@ export class ThirdPersonCamera {
     // requested distance.
     const dirX = -fwdX * cp, dirY = sp, dirZ = -fwdZ * cp
     let boomGoal = this.distance
+    const hits: Array<[number, BoxCollider]> = []
     if (this.colliders.length) {
       let hit = Infinity
       for (const b of this.colliders) {
         const t = rayBoxHit(lookX, eyeY, lookZ, dirX, dirY, dirZ, boomGoal, b)
         if (t < hit) hit = t
+        if (t < this.distance) hits.push([t, b])
       }
       if (hit < boomGoal) boomGoal = Math.max(cfg.minBoom, hit - cfg.collisionPad)
     }
-    if (snap || boomGoal < this.boom) {
-      // Adopt a pull-in immediately — the lens is never inside geometry.
-      this.boom = boomGoal
+    // Median-filter the goal: a box grazing the ray for a frame or two (the
+    // norm at speed past roadside colliders) must not slam the boom in and
+    // straight back out — that pumping was the high-speed back-and-forth.
+    this.goalHist.push(boomGoal)
+    const histN = Math.max(1, Math.min(5, Math.floor(cfg.boomFilterFrames) || 1))
+    while (this.goalHist.length > histN) this.goalHist.shift()
+    let goal = boomGoal
+    if (this.goalHist.length >= histN && histN >= 3) {
+      const sorted = [...this.goalHist].sort((a, b) => a - b)
+      goal = sorted[Math.floor(sorted.length / 2)]
+    }
+    if (snap) {
+      this.boom = goal
+    } else if (boomGoal < this.boom) {
+      // Pull in toward the RAW goal, velocity-limited: a 1–2 frame graze
+      // only dents the boom by pullSpeed·dt, while a real obstruction gets
+      // a head start over the median (which would let the lens penetrate
+      // and force a visible safety snap). Release below uses the median.
+      this.boom = Math.max(boomGoal, this.boom - cfg.boomPullInSpeed * dt)
     } else {
       // Release smoothly so leaving cover doesn't pop the view back out.
-      this.boom += (boomGoal - this.boom) * (1 - Math.exp(-cfg.boomRelease * dt))
+      this.boom = Math.min(goal, this.boom + cfg.boomRelease * dt)
     }
 
     // --- Final pose ------------------------------------------------------
-    const camX = lookX + dirX * this.boom
+    let camX = lookX + dirX * this.boom
     let camY = eyeY + dirY * this.boom
-    const camZ = lookZ + dirZ * this.boom
+    let camZ = lookZ + dirZ * this.boom
+    // Safety: if the eased boom still puts the lens inside a box the ray
+    // hit, slide the lens out through the nearest face (centimetres) and
+    // leave the boom alone — clamping the boom instead turns a grazing
+    // side-face touch into a half-metre along-ray snap, the very pumping
+    // being fixed. Only a genuinely buried lens (>0.6 m from every face)
+    // snaps the boom to the entry point.
+    for (const [hitT, b] of hits) {
+      const base = b.base ?? 0
+      if (camX > b.minX && camX < b.maxX && camY > base && camY < b.height && camZ > b.minZ && camZ < b.maxZ) {
+        const exits: Array<readonly [number, number, number]> = [
+          [camX - b.minX, 0, b.minX - 0.02],
+          [b.maxX - camX, 0, b.maxX + 0.02],
+          [camZ - b.minZ, 1, b.minZ - 0.02],
+          [b.maxZ - camZ, 1, b.maxZ + 0.02],
+        ]
+        exits.sort((a: readonly [number, number, number], c: readonly [number, number, number]) => a[0] - c[0])
+        if (exits[0][0] > 0.6) {
+          this.boom = Math.max(cfg.minBoom, hitT - cfg.collisionPad)
+          camX = lookX + dirX * this.boom
+          camY = eyeY + dirY * this.boom
+          camZ = lookZ + dirZ * this.boom
+        } else if (exits[0][1] === 0) {
+          camX = exits[0][2]
+        } else {
+          camZ = exits[0][2]
+        }
+        break
+      }
+    }
     // Keep the lens above the terrain (and above the sea surface). When the
     // boom bottoms out while looking up, the clamped shortfall turns into
     // aim elevation instead of being thrown away: the lens stays on the

@@ -400,7 +400,15 @@ export const CONFIG = {
     // Collision easing (1/s). Pull-in is instant (the lens must never sit
     // inside a wall); these only smooth the RELEASE back out and the shoulder
     // shift, which is what makes a wall clip feel sticky or jumpy.
-    boomRelease: 5.5,
+    boomRelease: 3.0, // m/s: boom extends back out at most this fast after a pull-in
+    // Boom pull-in is velocity-limited (not instant), and the goal is
+    // median-filtered over boomFilterFrames: at speed, roadside boxes graze
+    // the boom ray for a frame or two at a time, and instant pull-in to
+    // every graze made the camera pump back and forth. A safety clamp still
+    // snaps the boom out whenever the lens would actually be inside geometry
+    // (by then penetration is centimetres, so the correction is invisible).
+    boomPullInSpeed: 7, // m/s: fastest the boom shortens when a wall cuts the ray
+    boomFilterFrames: 3, // median window (frames) on the boom goal
     shoulderIn: 26,
     shoulderOut: 9,
     // Render-pose easing (1/s): hides the fixed-step sim staircase on >60 Hz

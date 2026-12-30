@@ -271,6 +271,37 @@ console.log('car chase camera')
   }
 }
 
+// --- 7. High-speed graze pumping (the back-and-forth bug) -------------------
+console.log('fast drive past grazing roadside boxes')
+{
+  // Frontage boxes just off the lane; the car's yaw wobble (steering
+  // corrections) sweeps the boom ray across their faces intermittently.
+  // Instant pull-in used to slam the boom in/out on every graze.
+  const boxes = []
+  for (let z = -30; z < 700; z += 9) {
+    boxes.push(box(3.0, 14, z, z + 7, 7))
+    boxes.push(box(-14, -3.0, z + 4.5, z + 11.5, 7))
+  }
+  const cc = new CarCamera()
+  const car = { x: 2.2, y: 0, z: 0, yaw: 0, speed: 25 }
+  cc.snap(car)
+  let maxBoomStep = 0, minBoom = Infinity, penetrations = 0, prevBoom = cc.boomLength
+  for (let i = 0; i < 60 * 10; i++) {
+    const t = i * DT
+    car.z += 25 * DT
+    car.yaw = Math.sin(t * Math.PI * 2 * 0.8) * 0.25
+    cc.update(camera, car, DT, boxes, new Set())
+    minBoom = Math.min(minBoom, cc.boomLength)
+    maxBoomStep = Math.max(maxBoomStep, Math.abs(cc.boomLength - prevBoom))
+    prevBoom = cc.boomLength
+    for (const b of boxes) if (inside(camera.position, b, 0.01)) { penetrations++; break }
+  }
+  console.log(`       boom min ${minBoom.toFixed(2)} m, max frame step ${maxBoomStep.toFixed(2)} m, penetrations ${penetrations}`)
+  ok(maxBoomStep < 0.45, `no instant boom snap on grazes (max ${maxBoomStep.toFixed(2)} m/frame; was ~2 m)`)
+  ok(minBoom > 1.2, `boom never collapses on grazes (min ${minBoom.toFixed(2)} m)`)
+  ok(penetrations === 0, `lens never inside a box during the drive-by (${penetrations})`)
+}
+
 fs.rmSync(outDir, { recursive: true, force: true })
 console.log(fails ? `\n${fails} FAILURE(S)` : '\nall camera checks passed')
 process.exit(fails ? 1 : 0)

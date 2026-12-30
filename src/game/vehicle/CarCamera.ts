@@ -5,8 +5,11 @@ import type { BoxCollider } from '../world/types'
 import type { Car } from './Car'
 
 const C = CONFIG.car
-/** Near-plane clearance: a wall hugging the car may pull the boom this close. */
+/** Hard floor for the boom when geometry truly forces it in (safety clamp). */
 const CAM_MIN_BOOM = 0.3 * CAR_SCALE
+/** Soft floor for ordinary pull-ins: collapsing to a few cm behind the car
+ *  made the view whip around whenever a roadside box grazed the ray. */
+const CAM_SOFT_MIN_BOOM = 1.8 * CAR_SCALE
 /** Two-pole follow rate (1/s) for the chase point — hides the 60 Hz staircase. */
 const CAM_FOLLOW = 34
 
@@ -48,8 +51,10 @@ export class CarCamera {
   constructor(groundAt: ((x: number, z: number, refY: number) => number) | null = null) {
     this.groundAt = groundAt
   }
-  /** Eased boom length (m): pulled in instantly by a wall, released smoothly. */
+  /** Eased boom length (m): pulled in fast (rate-limited), released smoothly. */
   private boom = C.camDistance
+  /** Recent raw boom goals for the median filter (CONFIG.camera.boomFilterFrames). */
+  private goalHist: number[] = []
   /** Absolute look yaw (world) — the last thing the chase view looked along. */
   yaw = 0
   private snapped = false
@@ -68,6 +73,7 @@ export class CarCamera {
     this.pitch = C.camPitch
     this.distance = C.camDistance
     this.boom = C.camDistance
+    this.goalHist.length = 0
     this.snapped = false
   }
 
@@ -114,21 +120,61 @@ export class CarCamera {
     // smoothly, so brushing a wall corner doesn't make the view judder.
     const dirX = -fx * cp, dirY = sp, dirZ = -fz * cp
     let boomGoal = this.distance
+    const hits: Array<[number, BoxCollider]> = []
     if (colliders.length) {
       let hit = Infinity
       for (const b of colliders) {
         if (ignore.has(b)) continue
         const t = rayBoxHit(eyeX, eyeY, eyeZ, dirX, dirY, dirZ, boomGoal, b)
         if (t < hit) hit = t
+        if (t < this.distance) hits.push([t, b])
       }
-      if (hit < boomGoal) boomGoal = Math.max(CAM_MIN_BOOM, hit - 0.25 * CAR_SCALE)
+      if (hit < boomGoal) boomGoal = Math.max(CAM_SOFT_MIN_BOOM, hit - 0.25 * CAR_SCALE)
     }
-    if (hardSnap || boomGoal < this.boom) this.boom = boomGoal
-    else this.boom += (boomGoal - this.boom) * (1 - Math.exp(-5.5 * dt))
+    // Median-filter the goal + rate-limit the pull-in: roadside boxes graze
+    // the ray for a frame or two at speed, and instant pull-in to every
+    // graze pumped the camera back and forth. The safety clamp below still
+    // snaps the boom out whenever the lens would actually be inside a box.
+    this.goalHist.push(boomGoal)
+    const histN = Math.max(1, Math.min(5, Math.floor(CONFIG.camera.boomFilterFrames) || 1))
+    while (this.goalHist.length > histN) this.goalHist.shift()
+    let goal = boomGoal
+    if (this.goalHist.length >= histN && histN >= 3) {
+      const sorted = [...this.goalHist].sort((a, b) => a - b)
+      goal = sorted[Math.floor(sorted.length / 2)]
+    }
+    if (hardSnap) this.boom = goal
+    else if (boomGoal < this.boom) this.boom = Math.max(boomGoal, this.boom - CONFIG.camera.boomPullInSpeed * dt)
+    else this.boom = Math.min(goal, this.boom + CONFIG.camera.boomRelease * dt)
 
-    const camX = eyeX + dirX * this.boom
-    const camZ = eyeZ + dirZ * this.boom
+    let camX = eyeX + dirX * this.boom
+    let camZ = eyeZ + dirZ * this.boom
     let camY = eyeY + dirY * this.boom
+    // Safety slide-out (see ThirdPersonCamera): centimetre push through the
+    // nearest face for grazes; boom snap only when genuinely buried.
+    for (const [hitT, b] of hits) {
+      const base = b.base ?? 0
+      if (camX > b.minX && camX < b.maxX && camY > base && camY < b.height && camZ > b.minZ && camZ < b.maxZ) {
+        const exits: Array<readonly [number, number, number]> = [
+          [camX - b.minX, 0, b.minX - 0.02],
+          [b.maxX - camX, 0, b.maxX + 0.02],
+          [camZ - b.minZ, 1, b.minZ - 0.02],
+          [b.maxZ - camZ, 1, b.maxZ + 0.02],
+        ]
+        exits.sort((a: readonly [number, number, number], c: readonly [number, number, number]) => a[0] - c[0])
+        if (exits[0][0] > 0.6) {
+          this.boom = Math.max(CAM_MIN_BOOM, hitT - 0.25 * CAR_SCALE)
+          camX = eyeX + dirX * this.boom
+          camZ = eyeZ + dirZ * this.boom
+          camY = eyeY + dirY * this.boom
+        } else if (exits[0][1] === 0) {
+          camX = exits[0][2]
+        } else {
+          camZ = exits[0][2]
+        }
+        break
+      }
+    }
 
     // Ground collision: the lens never goes under the terrain or the road it
     // is driving on. When the boom bottoms out while looking up, the clamped
