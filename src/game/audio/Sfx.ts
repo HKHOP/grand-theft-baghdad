@@ -69,6 +69,12 @@ export interface Sfx {
   playAt: (url: string, x: number, y: number, z: number, opts?: SpatialOpts) => void
   /** One-shot from a set picked at random (engine start takes). */
   playOneOf: (urls: readonly string[], x: number, y: number, z: number, opts?: SpatialOpts) => void
+  /**
+   * Non-spatial one-shot straight to the output (UI / death sting). Returns
+   * the clip's length in seconds (0 when it could not play — muted, blocked,
+   * still decoding), so a caller can line an animation up with it.
+   */
+  playUi: (url: string, gain?: number) => number
   /** Looping world sound (car engine idle, horn held). */
   loopAt: (url: string, x: number, y: number, z: number, opts?: SpatialOpts, fadeIn?: number) => SpatialVoice | null
   /** Move the listener to the camera (position + look direction + up). */
@@ -289,6 +295,26 @@ export function createSfx(): Sfx {
     playOneOf(urls, x, y, z, opts = {}) {
       if (!urls.length) return
       this.playAt(urls[(Math.random() * urls.length) | 0], x, y, z, opts)
+    },
+
+    playUi(url, gain = 1) {
+      const c = ctx
+      if (!c || disposed || !master) return 0
+      const buf = buffers.get(url)
+      if (!buf) {
+        // Not decoded yet: fetch it now so the next hit has it, and let the
+        // caller fall back to its own duration.
+        void loadBuffer(url)
+        return 0
+      }
+      const t = c.currentTime
+      const src = c.createBufferSource()
+      src.buffer = buf
+      const g = c.createGain()
+      g.gain.setValueAtTime(gain, t)
+      src.connect(g).connect(master)
+      src.start(t)
+      return buf.duration
     },
 
     loopAt(url, x, y, z, opts = {}, fadeIn = 0.25) {

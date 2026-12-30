@@ -17,6 +17,8 @@ import { Character, type NetworkPose } from './character/Character'
 import { Multiplayer } from './multiplayer/Multiplayer'
 import { colorForId, makeRoomCode, type RemoteInput } from './multiplayer/protocol'
 import { Hud, type HudPeerBlip } from './hud/Hud'
+import { DeathScreen } from './hud/DeathScreen'
+import wastedUrl from './assets/wasted.mp3?url'
 import { createSfx } from './audio/Sfx'
 import { CarAudio } from './audio/CarAudio'
 import { PauseMenu, type PauseFrame } from './hud/PauseMenu'
@@ -191,6 +193,7 @@ export function createGame(
   // *is* the gesture (Play / Host / Join click).
   const sfx = createSfx()
   sfx.start()
+  sfx.preload([wastedUrl]) // the death sting is decoded before it is needed
   local.onFootstep = (speed) =>
     sfx.footstep(world.surfaceAt(local.position.x, local.position.z, local.position.y), speed,
       local.position.x, local.position.y, local.position.z)
@@ -248,6 +251,9 @@ export function createGame(
   let prevZ = local.position.z
   let snapCam = true
   let paused = false
+  // Death sequence: the score is slowed, the screen goes to the death screen.
+  const deathScreen = new DeathScreen(container)
+  let timeScale = 1
   let pauseOpenedAt = 0
   let wasInCar = false
 
@@ -651,7 +657,13 @@ export function createGame(
         // Head tracks where the camera looks (clamped + smoothed in Character).
         local.setCameraLook(cam.yaw, cam.pitch)
         cam.moveToWorld(input.state.moveX, input.state.moveZ, wish)
-        local.step(dt, wish, input.state.run, jump, input.state.jumpHeld, input.state.descend)
+        // Dead men do not walk: no input while the death screen plays.
+        if (deathScreen.active) {
+          wish.set(0, 0, 0)
+          local.step(dt, wish, false, false, false, false)
+        } else {
+          local.step(dt, wish, input.state.run, jump, input.state.jumpHeld, input.state.descend)
+        }
         // Keep the locally predicted body on the host's authoritative copy.
         if (isClient && selfNetPose) local.reconcileNetworkPose(selfNetPose, dt, selfSnap)
       }
@@ -659,13 +671,9 @@ export function createGame(
       cars.step(dt, local, driveKeys)
     }
 
-    // Health: a fatal fall or car hit respawns you on the spot (no death
-    // screen, no timer — for now, as asked).
-    if (local.health.dead) {
-      const cause = local.health.lastHit.cause
-      respawn()
-      hud.banner('Wasted', cause === 'car' ? 'a car did that' : 'the fall did that')
-    }
+    // Fatal damage starts the death sequence (slow motion → title → fade →
+    // respawn → reveal). It runs on real time in tick().
+    if (local.health.dead && !deathScreen.active) deathScreen.start()
 
     sessionTime += dt
     const rideCar = cars.driving ?? (isClient && selfCar !== null ? cars.list[selfCar] : null)
@@ -808,7 +816,8 @@ export function createGame(
     let elapsed = (now - lastSimNow) / 1000
     lastSimNow = now
     if (elapsed > 1) elapsed = 1
-    simAcc += elapsed
+    // Slow motion: the world's clock is scaled, the render loop is not.
+    simAcc += elapsed * timeScale
     // Up to a full second of catch-up: a hidden tab's timer is throttled to
     // ~1 Hz, and this way one wake-up still advances the whole second at
     // real speed instead of slipping into slow motion.
@@ -825,8 +834,22 @@ export function createGame(
   function tick() {
     if (disposed) return
     raf = requestAnimationFrame(tick)
-    const dt = Math.min(clock.getDelta(), 0.05)
+    const realDt = Math.min(clock.getDelta(), 0.05)
+    const dt = realDt * timeScale
     pump()
+    // --- death sequence (real time, so the pacing ignores the slow motion) --
+    deathScreen.update(realDt)
+    if (deathScreen.takeTitleCue()) {
+      // The clip drives the hold before the fade to black; if audio is blocked
+      // (muted tab, blocked autoplay) fall back to the configured hold.
+      const clip = sfx.playUi(wastedUrl, 0.95)
+      if (clip > 0.2) deathScreen.holdTitle(clip)
+    }
+    if (deathScreen.takeRespawnPulse()) respawn() // respawn while fully black
+    timeScale = 1 + (CONFIG.death.slowmo - 1) * deathScreen.slowmo
+    // Death camera: pull back onto the body and drift slowly round it.
+    cam.deathPull = deathScreen.cameraPull
+    if (deathScreen.cameraPull > 0.001) cam.yaw += CONFIG.death.cameraDrift * realDt
     // Solo pause freezes the frame too (the blurred pause backdrop shows the
     // last frame). Online the world keeps running behind the pause overlay.
     if (paused && autoPauseOnFocusLoss) return
@@ -929,6 +952,7 @@ export function createGame(
       pauseMenu = null
       input.dispose()
       touch?.dispose()
+      deathScreen.dispose()
       hud.dispose()
       mp?.destroy()
       local.onFootstep = null

@@ -439,6 +439,11 @@ export const CONFIG = {
     shoulder: 0.22, // character offset: fraction of half-frame width (0 = centred, 0.22 ≈ 39% from left)
     collisionPad: 0.25, // keep the boom this far off walls/blocks
     minBoom: 0.15, // hard near-plane clearance when a wall is right behind the head
+    // Death camera (hud/DeathScreen): while the world slows, the boom pulls
+    // back by this fraction and the pitch tilts by this many radians so the
+    // lens looks down at the body, GTA style.
+    deathPull: 0.55,
+    deathTilt: 0.34,
     // Hide the local avatar's mesh when the collision-shortened boom puts
     // the lens inside its body (no room to fit behind in a tight spot).
     // Hysteresis between hide/show stops flicker at the boundary.
@@ -652,6 +657,19 @@ export const CONFIG = {
     radarHz: 24, // radar redraw rate (2D canvas)
     bannerSeconds: 3.2, // big centre announcement dwell time
     subtitleSeconds: 4.6, // bottom subtitle dwell time
+  },
+  // The death sequence (hud/DeathScreen.ts). All times are REAL seconds — the
+  // slow motion scales the world's clock, never this timeline.
+  death: {
+    slowmo: 0.25, // world time scale while the sequence plays
+    titleDelay: 2.2, // s of slow-motion desaturating before "Wasted" appears
+    titleHold: 3.2, // s the title holds (the sound's length overrides this)
+    fadeTime: 0.9, // s fading to black after the title
+    blackTime: 0.55, // s held fully black — the respawn happens in here
+    revealTime: 1.2, // s fading back into the game
+    cameraDrift: 0.16, // rad/s the camera slowly circles the body while dead
+    // Picture during the sequence: black and white with a slight yellow wash.
+    grayFilter: 'grayscale(1) sepia(0.3) contrast(1.04) brightness(0.94)',
   },
 }
 

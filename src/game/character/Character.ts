@@ -390,7 +390,8 @@ export class Character {
     this.velocity.set(0, 0, 0)
     this.grounded = false
     // Manual (R) ragdolls stay down until R is pressed again.
-    if (r.canGetUp && !this.ragManual) this.endRagdoll()
+    // A dead body never stands itself up — the session respawns it instead.
+    if (r.canGetUp && !this.ragManual && !this.health.dead) this.endRagdoll()
   }
 
   /**

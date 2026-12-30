@@ -157,6 +157,11 @@ export class ThirdPersonCamera {
    * local avatar mesh while this is set — a client-side visual, never sent.
    */
   characterHidden = false
+  /**
+   * 0…1 death-camera blend (hud/DeathScreen): GTA pulls back and looks down
+   * on the body while the world slows. Scales the boom and tilts the pitch.
+   */
+  deathPull = 0
 
   /** Wish direction (world space) for a camera-relative move input. */
   moveToWorld(moveX: number, moveZ: number, out: THREE.Vector3) {
@@ -185,8 +190,10 @@ export class ThirdPersonCamera {
       this.pitchShown.step(this.pitch, cfg.lookRate, dt)
     }
 
-    const cp = Math.cos(this.pitchShown.value)
-    const sp = Math.sin(this.pitchShown.value)
+    // Death camera: a slow pull-back and a look down on the body.
+    const pitchNow = this.pitchShown.value + CONFIG.camera.deathTilt * this.deathPull
+    const cp = Math.cos(pitchNow)
+    const sp = Math.sin(pitchNow)
     const fwdX = Math.sin(this.yawShown.value)
     const fwdZ = Math.cos(this.yawShown.value)
     const rightX = -fwdZ
@@ -231,7 +238,7 @@ export class ThirdPersonCamera {
     // pitch terms already sum to 1). Shorten on contact; never grow past the
     // requested distance.
     const dirX = -fwdX * cp, dirY = sp, dirZ = -fwdZ * cp
-    let boomGoal = this.distance
+    let boomGoal = this.distance * (1 + CONFIG.camera.deathPull * this.deathPull)
     const hits: Array<[number, BoxCollider]> = []
     if (this.colliders.length) {
       let hit = Infinity

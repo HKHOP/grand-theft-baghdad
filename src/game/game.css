@@ -691,6 +691,84 @@
   .pmap-tip { font-size: 9.5px; right: 8px; bottom: 8px; }
 }
 
+/* ---------- Death screen (GTA-V style) ----------
+   The game container drains to black-and-white with a warm wash while the
+   session slows the world down; a vignette closes in, film grain creeps up,
+   the camera pulls back onto the body, then "Wasted" lands on its sound.
+   Everything then fades to black (the respawn happens in the black) and the
+   picture comes back. `--black`, `--fx` and the classes are driven by
+   hud/DeathScreen.ts. */
+#game-root { transition: filter 1.3s ease; }
+#game-root.death-gray { filter: grayscale(1) sepia(0.32) contrast(1.06) brightness(0.92); transition: filter 1.7s cubic-bezier(0.3, 0, 0.2, 1); }
+
+.death { position: absolute; inset: 0; z-index: 30; pointer-events: none; opacity: 0; }
+.death.show { opacity: 1; }
+.death-black { position: absolute; inset: 0; background: #000; opacity: var(--black, 0); }
+
+/* Warm wash: the yellow the black-and-white leans on. */
+.death-tint {
+  position: absolute; inset: 0; opacity: calc(var(--fx, 0));
+  background:
+    radial-gradient(circle at 50% 46%, rgba(236, 202, 104, 0.32), rgba(190, 150, 46, 0.16) 52%, rgba(0, 0, 0, 0) 78%),
+    linear-gradient(180deg, rgba(218, 182, 74, 0.12), rgba(120, 92, 24, 0.18));
+  mix-blend-mode: multiply;
+}
+
+/* Vignette closing in from the corners — the GTA death frame. */
+.death-vignette {
+  position: absolute; inset: 0; opacity: calc(var(--fx, 0));
+  background: radial-gradient(ellipse at 50% 48%, rgba(0, 0, 0, 0) 28%, rgba(0, 0, 0, 0.45) 68%, rgba(0, 0, 0, 0.88) 100%);
+}
+
+/* Film grain: a tiny tiled noise SVG, jittered — the picture goes gritty. */
+.death-grain {
+  position: absolute; inset: -50%; opacity: calc(var(--fx, 0) * 0.22);
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>");
+  background-size: 180px 180px;
+  animation: deathGrain 0.48s steps(3) infinite;
+  will-change: transform;
+}
+@keyframes deathGrain {
+  0% { transform: translate3d(0, 0, 0); }
+  33% { transform: translate3d(-1.6%, 1.2%, 0); }
+  66% { transform: translate3d(1.4%, -1.8%, 0); }
+  100% { transform: translate3d(0, 0, 0); }
+}
+
+/* "Wasted": lands big and soft-focused, snaps sharp, settles a hair past
+   scale — then breathes while it holds. */
+.death-title {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  opacity: 0; transform: scale(0.9);
+  transition: opacity 0.35s ease, transform 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.death.titled .death-title {
+  opacity: 1; transform: scale(1);
+  animation: wastedHold 3.4s ease-in-out 0.9s infinite;
+}
+.death-title span {
+  font-family: Georgia, 'Times New Roman', serif; font-weight: 700; font-style: italic;
+  font-size: clamp(46px, 9.5vw, 138px); letter-spacing: 0.16em; text-transform: uppercase;
+  color: #f6f1e3; padding-left: 0.16em; /* balance the tracking */
+  text-shadow:
+    0 10px 40px rgba(0, 0, 0, 0.92),
+    0 2px 3px rgba(0, 0, 0, 0.9),
+    0 0 26px rgba(0, 0, 0, 0.55);
+}
+.death.titled .death-title span { animation: wastedIn 0.78s cubic-bezier(0.16, 1, 0.3, 1) both; }
+@keyframes wastedIn {
+  0% { opacity: 0; letter-spacing: 0.34em; transform: scale(1.16) translateY(-0.03em); filter: blur(14px); }
+  45% { opacity: 1; filter: blur(1.5px); }
+  72% { letter-spacing: 0.15em; transform: scale(0.985); filter: blur(0); }
+  100% { letter-spacing: 0.16em; transform: scale(1); filter: blur(0); }
+}
+@keyframes wastedHold {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.012); opacity: 0.94; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pause, .pause * { animation: none !important; transition: none !important; }
+  .death-grain { animation: none !important; }
+  .death.titled .death-title span { animation: none !important; }
 }
