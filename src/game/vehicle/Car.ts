@@ -27,6 +27,15 @@ export class Car {
   headlights = 0
   /** Door openings 0 (shut) … 1 (fully open), one per CarModelDef.doors entry. */
   doorsOpen: number[] = []
+  /**
+   * Per-door rigid-body state (see stepDoors). `frac` mirrors doorsOpen;
+   * `vel` is frac/s; a latched door is shut and stays shut until a scripted
+   * setDoor() opens it; `heldT` counts down after the last scripted drive.
+   */
+  private doorStates: Array<{ frac: number; vel: number; latched: boolean; heldT: number; lastSetT: number; lastHeldT: number }> = []
+  private doorClock = 0
+  private prevSpeed = 0
+  private longAcc = 0
   /** Smoothed brake-lamp level 0…1 (the pedal is a switch, the lamp is not). */
   private brakeLevel = 0
   /** Landing dip (0..1) — visual suspension squash, decays quickly. */
@@ -67,6 +76,17 @@ export class Car {
       halfWidth: halfW, halfLength: halfL, bodyHeight: bodyH,
     })
     this.doorsOpen = new Array(rig.def.doors.length).fill(0)
+    this.resetDoors()
+  }
+
+  /** All doors shut and latched (spawn / teleport). */
+  private resetDoors() {
+    this.doorStates = this.rig.def.doors.map(() => ({
+      frac: 0, vel: 0, latched: true, heldT: 0, lastSetT: -9, lastHeldT: -9,
+    }))
+    this.doorsOpen.fill(0)
+    this.prevSpeed = 0
+    this.longAcc = 0
   }
 
   // ---- simulation state, forwarded -----------------------------------------
@@ -80,11 +100,35 @@ export class Car {
   set yaw(v: number) { this.p.yaw = v }
   get speed() { return this.p.speed }
   set speed(v: number) { this.p.setSpeed(v) }
-  /** Open/close one door (index into CarModelDef.doors). */
+  /**
+   * Script-drive one door (index into CarModelDef.doors): entry beats,
+   * remote door swings and net snapshots all drive doors this way. While
+   * driven the panel is kinematic and its swing velocity is tracked, so
+   * when the driving stops it swings free with that momentum (and latches
+   * if it slams shut). Opening past a crack unlatches a shut door.
+   */
   setDoor(i: number, v: number) {
-    if (i < 0 || i >= this.rig.doors.length) return
-    this.doorsOpen[i] = THREE.MathUtils.clamp(v, 0, 1)
+    if (i < 0 || i >= this.rig.def.doors.length) return
+    const d = this.doorStates[i]
+    if (!d) { this.doorsOpen[i] = THREE.MathUtils.clamp(v, 0, 1); return }
+    const nv = THREE.MathUtils.clamp(v, 0, 1)
+    if (nv > 0.015) d.latched = false
+    const dtSet = this.doorClock - d.lastSetT
+    if (dtSet > 1e-4 && dtSet < 0.5) {
+      const inst = (nv - d.frac) / dtSet
+      d.vel = d.vel * 0.5 + inst * 0.5
+    }
+    d.frac = nv
+    d.lastSetT = this.doorClock
+    d.lastHeldT = this.doorClock
+    d.heldT = C.doors.heldTime
+    this.doorsOpen[i] = nv
   }
+
+  /** True while the door is latched shut (rigid-body state, for tests/HUD). */
+  isDoorLatched(i: number): boolean { return this.doorStates[i]?.latched ?? true }
+  /** Door swing velocity in frac/s (rigid-body state, for tests). */
+  doorVelocity(i: number): number { return this.doorStates[i]?.vel ?? 0 }
   /** Seat anchor (rider rig root is parented here). */
   seatAnchor(i: number): THREE.Group {
     const n = this.rig.seats.length
@@ -122,6 +166,7 @@ export class Car {
 
   placeAt(x: number, z: number, yaw: number, ground: GroundFn) {
     this.p.placeAt(x, z, yaw, (gx, gz) => ground(gx, gz))
+    this.resetDoors()
     this.syncRig()
   }
 
@@ -150,6 +195,7 @@ export class Car {
     this.p.step(dt, {
       throttle: input.throttle, steer: input.steer, handbrake: input.handbrake,
     }, { colliders, ground, surface: surf, ignore })
+    this.stepDoors(dt)
 
     // --- lamps -------------------------------------------------------------
     const on = this.p.engineOn ? 1 : 0
@@ -174,6 +220,77 @@ export class Car {
     }
 
     this.syncRig()
+  }
+
+  /**
+   * Free-swinging door panels (rigid bodies on their hinges), integrated
+   * once per step. Script-driven panels (heldT > 0: entry beats, remote
+   * swings, net snapshots) stay kinematic; released ones swing under the
+   * car's longitudinal/lateral acceleration and body tilt (gravity through
+   * the hinge), hinge damping/friction, and an aerodynamic closing bias
+   * that grows with road speed. Limits: the check strap stops the panel at
+   * full open; slamming into the frame either latches (gentle, or just
+   * handed over by a hand) or bounces once and rattles in. A latched door
+   * is shut until something script-drives it open again.
+   */
+  private stepDoors(dt: number) {
+    if (!this.doorStates.length) return
+    this.doorClock += dt
+    const p = this.p
+    const D = C.doors
+    if (dt > 0) {
+      const a = (p.speed - this.prevSpeed) / dt
+      this.longAcc += (a - this.longAcc) * (1 - Math.exp(-8 * dt))
+      this.prevSpeed = p.speed
+    }
+    // Specific force (per unit mass) at the panel CoM, in the car frame:
+    // pseudo-forces from longitudinal/lateral acceleration + gravity tilt.
+    const fx = -p.yawRate * p.speed - 9.81 * Math.sin(p.roll)
+    const fz = -this.longAcc + 9.81 * Math.sin(p.pitch)
+    const speed2 = p.vx * p.vx + p.vz * p.vz
+    for (let i = 0; i < this.doorStates.length; i++) {
+      const d = this.doorStates[i]
+      if (d.heldT > 0) {
+        d.heldT -= dt
+        this.doorsOpen[i] = d.frac
+        continue
+      }
+      if (d.latched) {
+        d.frac = 0; d.vel = 0
+        this.doorsOpen[i] = 0
+        continue
+      }
+      const open = this.rig.def.doors[i]?.open ?? 1.05
+      const th = d.frac * open
+      // Torque about the hinge from CoM offset (panel extends rearward from
+      // the front hinge): com = L·(−sinθ, 0, −cosθ) rel. hinge, rod inertia
+      // L²/3 ⇒ θ¨ = 3·(−cosθ·Fx + sinθ·Fz)/L.
+      let acc = (3 / D.length) * (-Math.cos(th) * fx + Math.sin(th) * fz) / open
+      if (d.frac > 0.02) acc -= D.aero * speed2 // airflow pushes it shut
+      d.vel += acc * dt
+      d.vel *= Math.exp(-D.damping * dt)
+      const fr = D.friction * dt
+      d.vel = Math.abs(d.vel) <= fr ? 0 : d.vel - Math.sign(d.vel) * fr
+      d.frac += d.vel * dt
+      if (d.frac >= 1) {
+        d.frac = 1
+        if (d.vel > 0) d.vel = 0 // check strap stop
+      } else if (d.frac <= 0) {
+        d.frac = 0
+        if (d.vel < 0) {
+          const recentHeld = this.doorClock - d.lastHeldT < 0.25
+          if (recentHeld || Math.abs(d.vel) < D.latchVel) {
+            d.latched = true
+            d.vel = 0
+          } else {
+            d.vel = -d.vel * D.bounce // slammed: rattles off the frame, next hit latches
+          }
+        } else {
+          d.vel = 0
+        }
+      }
+      this.doorsOpen[i] = d.frac
+    }
   }
 
   /** Adopt the host's lamp levels on a client. */

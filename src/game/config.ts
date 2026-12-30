@@ -461,6 +461,20 @@ export const CONFIG = {
     // out of the moving car into a ragdoll instead of the calm step-out.
     bailSpeed: 6, // m/s (~22 km/h)
     bailUp: 2.2, // m/s upward pop on the throw (the ragdoll braces for the landing)
+    // Door panels are rigid bodies on their hinges (see Car.stepDoors): a
+    // scripted setDoor() drives them kinematically while held (entry beats,
+    // remote swings, net snapshots); released, they swing free under the
+    // car's acceleration/turning/tilt and latch shut when they slam in —
+    // GTA-style, including ajar doors flapping if "not closed correctly".
+    doors: {
+      length: 0.85, // hinge→panel centre-of-mass lever (m, car scale)
+      damping: 1.1, // 1/s hinge damping in free swing
+      friction: 0.15, // frac/s² hinge friction
+      aero: 0.006, // frac/s² of closing bias per (m/s)² of road speed
+      latchVel: 1.2, // frac/s: swing-shut slower than this latches; faster bounces off
+      bounce: 0.3, // restitution off the door frame on a hard slam
+      heldTime: 0.08, // s a scripted setDoor() holds the panel before it swings free
+    },
     // --- the garage --------------------------------------------------------
     // One entry per car MODEL. `norm` maps the raw GLB into the game frame
     // (+Z forward, +X left, +Y up, origin on the ground between the wheels);
